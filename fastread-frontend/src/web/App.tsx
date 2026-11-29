@@ -136,8 +136,8 @@ export default function WebApp({
     if (initialUser) csrf = initialUser.csrf
     return initialUser || null
   })
-  const activityUser = useRef(user?.user_id)
-  activityUser.current = user?.user_id
+  const activityUser = useRef(user?.id || user?.user_id)
+  activityUser.current = user?.id || user?.user_id
   useEffect(() => {
     return startActivityTracking({context:()=>activityUser.current?({identity:String(activityUser.current),module:'reader'}):null,report:delta=>fetch(`${API_BASE}/telemetry/activity`,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({metric_type:delta.metric_type,value:delta.value}),keepalive:true})})
   }, [])
