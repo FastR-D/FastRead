@@ -6,9 +6,10 @@ import re
 import time
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, Query
+from fastapi import Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from app.services.fastcas_telemetry import emit_activity
 from .auth import Principal, require_user
 from .store import encode, uid
 
@@ -161,14 +162,19 @@ def register(api, store, job_view):
         return {'tags': values}
 
     @api.post('/papers/{pid}/organize', status_code=202)
-    def organize(pid: str, data: AnalyzeInput, user: User, idempotency_key: str = Header()):
+    def organize(pid: str, data: AnalyzeInput, request: Request, user: User, idempotency_key: str = Header()):
         paper = store.paper(user.workspace_id, pid)
         if not paper:
             raise LookupError('paper_not_found')
         if data.knowledge_id:
             owned_book(store, user.workspace_id, data.knowledge_id)
         payload = choose_model(store,user.workspace_id,data.provider_id,data.model) | {'knowledge_id': data.knowledge_id}
-        return job_view(store.enqueue(user.workspace_id,user.user_id,'organize',payload,idempotency_key,resource_id=pid,version_id=paper['active_version'],billable=True))
+        with store.connect(write=True) as db:
+            existing = db.execute('SELECT id FROM jobs WHERE workspace_id=? AND dedupe_key=?', (user.workspace_id, idempotency_key)).fetchone()
+            job = store.enqueue(user.workspace_id,user.user_id,'organize',payload,idempotency_key,resource_id=pid,version_id=paper['active_version'],billable=True,db=db)
+        if not existing:
+            emit_activity(request, user, 'ai_runs', resource_id=pid, idempotency_key='ai:' + job['id'])
+        return job_view(job)
 
     @api.get('/knowledge-bases/{bid}/messages')
     def messages(bid: str, user: User):
@@ -179,7 +185,7 @@ def register(api, store, job_view):
         return {'items': rows}
 
     @api.post('/knowledge-bases/{bid}/messages', status_code=202)
-    def ask(bid: str, data: AskInput, user: User, idempotency_key: str = Header()):
+    def ask(bid: str, data: AskInput, request: Request, user: User, idempotency_key: str = Header()):
         owned_book(store,user.workspace_id,bid)
         payload = choose_model(store,user.workspace_id,data.provider_id,data.model) | {'content':data.content, 'paper_ids': sorted(set(data.paper_ids)) if data.paper_ids is not None else None}
         with store.connect(write=True) as db:
@@ -203,6 +209,7 @@ def register(api, store, job_view):
                 raise HTTPException(400,'请将知识库缩小至 100 篇以内再追问')
             job = store.enqueue(user.workspace_id,user.user_id,'knowledge_chat',payload,idempotency_key,resource_id=bid,billable=True,db=db)
             db.execute('INSERT INTO knowledge_messages VALUES(?,?,?,?,?,?,?)',(uid(),bid,'user',data.content,encode({'selected_paper_ids':[p['id'] for p in payload['papers']]}),job['id'],time.time()))
+        emit_activity(request, user, 'ai_runs', resource_id=bid, idempotency_key='ai:' + job['id'])
         return job_view(job)
 
 

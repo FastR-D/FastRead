@@ -4,13 +4,15 @@ import json
 import os
 import re
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlencode, urlparse
 
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from app.services.fastcas_telemetry import FastCASTelemetryReporter, emit_activity
 from .pdf_delivery import ReaderGZipMiddleware
 from starlette.staticfiles import StaticFiles
 
@@ -110,6 +112,19 @@ class SummaryInput(BaseModel):
     content: str = Field(max_length=10000)
 
 
+class ActivityInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    metric_type: Literal["active_seconds", "reading_minutes"]
+    value: int = Field(strict=True, ge=1, le=300)
+    resource_id: str = Field(default="", max_length=128)
+
+    @model_validator(mode="after")
+    def valid_duration(self):
+        if self.metric_type == "reading_minutes" and self.value > 60:
+            raise ValueError("reading_minutes must be between 1 and 60")
+        return self
+
+
 class ProviderInput(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     base_url: str = Field(max_length=2048)
@@ -140,8 +155,25 @@ def job_view(job):
 def create_web_app(root=None, frontend=None):
     store = Store(root)
     store.initialize()
-    app = FastAPI(title="FastRead Web", version="3.0.0")
+
+    def telemetry_subject(user_id, issuer, client_id):
+        link = store.one("SELECT subject FROM fastcas_links WHERE issuer=? AND client_id=? AND user_id=? AND state='active'",
+                         (issuer, client_id, user_id))
+        # Local users retain their opaque account ID; never transmit email/content.
+        return link["subject"] if link else user_id
+
+    telemetry = FastCASTelemetryReporter(subject_resolver=telemetry_subject)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        try:
+            yield
+        finally:
+            telemetry.close()
+
+    app = FastAPI(title="FastRead Web", version="3.0.0", lifespan=lifespan)
     app.state.store = store
+    app.state.telemetry = telemetry
     app.add_middleware(ReaderGZipMiddleware, minimum_size=1000)
 
     def _is_html_document(request: Request) -> bool:
@@ -275,6 +307,16 @@ def create_web_app(root=None, frontend=None):
             raise HTTPException(400, "需要有效 Idempotency-Key")
         return job_view(store.enqueue(user.workspace_id, user.user_id, kind, payload, key, **kwargs))
 
+    @api.post("/telemetry/activity", status_code=202)
+    def activity(data: ActivityInput, request: Request, user: User):
+        """Record duration deltas; resource_id optionally identifies an owned paper."""
+        if data.resource_id:
+            paper(user, data.resource_id)
+        emit_activity(request, user, data.metric_type, data.value, resource_id=data.resource_id)
+        if data.metric_type == "reading_minutes" and data.resource_id:
+            emit_activity(request, user, "papers_read", resource_id=data.resource_id)
+        return {"ok": True}
+
     @api.get("/papers")
     def papers(user: User, limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0), q: str = Query("", max_length=300), archived: bool = False, tag: str = Query('', max_length=40)):
         args = (user.workspace_id, f"%{q}%", int(archived), tag.casefold().strip(), tag.casefold().strip())
@@ -303,11 +345,13 @@ def create_web_app(root=None, frontend=None):
         return {"archived": False}
 
     @api.get("/papers/{paper_id}")
-    def detail(paper_id: str, user: User):
+    def detail(paper_id: str, request: Request, user: User):
         row = paper(user, paper_id)
         metadata = json.loads(row.pop("metadata"))
         from .knowledge import decorate
-        return decorate(store,[row])[0] | {"metadata": metadata, "versions": store.all("SELECT v.id,v.created,(SELECT count(*) FROM pages p WHERE p.version_id=v.id) page_count FROM document_versions v WHERE v.paper_id=? ORDER BY v.created DESC", (paper_id,))}
+        result = decorate(store,[row])[0] | {"metadata": metadata, "versions": store.all("SELECT v.id,v.created,(SELECT count(*) FROM pages p WHERE p.version_id=v.id) page_count FROM document_versions v WHERE v.paper_id=? ORDER BY v.created DESC", (paper_id,))}
+        emit_activity(request, user, "papers_read", resource_id=paper_id)
+        return result
 
     @api.get("/papers/{paper_id}/pages/{number}")
     def page(paper_id: str, number: int, user: User, version: str | None = None):
@@ -411,10 +455,18 @@ def create_web_app(root=None, frontend=None):
         return job_view(row)
 
     @api.post("/papers/{paper_id}/reports", status_code=202)
-    def report(paper_id: str, data: ModelInput, user: User, idempotency_key: str = Header()):
+    def report(paper_id: str, data: ModelInput, request: Request, user: User, idempotency_key: str = Header()):
         row = readable(user, paper_id)
         model(user, data)
-        return enqueue(user, "report", data.model_dump(), idempotency_key, resource_id=paper_id, version_id=row["active_version"], billable=True)
+        if not idempotency_key or len(idempotency_key) > 160:
+            raise HTTPException(400, "需要有效 Idempotency-Key")
+        with store.connect(write=True) as db:
+            existing = db.execute("SELECT id FROM jobs WHERE workspace_id=? AND dedupe_key=?", (user.workspace_id, idempotency_key)).fetchone()
+            job = store.enqueue(user.workspace_id, user.user_id, "report", data.model_dump(), idempotency_key,
+                                resource_id=paper_id, version_id=row["active_version"], billable=True, db=db)
+        if not existing:
+            emit_activity(request, user, "ai_runs", resource_id=paper_id, idempotency_key="ai:" + job["id"])
+        return job_view(job)
 
     @api.get("/papers/{paper_id}/reports")
     def reports(paper_id: str, user: User):
@@ -431,18 +483,20 @@ def create_web_app(root=None, frontend=None):
         return report | {"stale": report["version_id"] != row["active_version"]}
 
     @api.put("/papers/{paper_id}/summary")
-    def summary(paper_id: str, data: SummaryInput, user: User):
+    def summary(paper_id: str, data: SummaryInput, request: Request, user: User):
         paper(user, paper_id)
         with store.connect(write=True) as db:
             db.execute("UPDATE papers SET summary=? WHERE id=? AND workspace_id=?", (data.content, paper_id, user.workspace_id))
+        emit_activity(request, user, "edits_count", resource_id=paper_id)
         return {"content": data.content}
 
     @api.get("/papers/{paper_id}/export")
-    def export(paper_id: str, user: User):
+    def export(paper_id: str, request: Request, user: User):
         from app.services.reading_report_service import render_reading_report_markdown
         row = readable(user, paper_id)
         payload = EvidenceRepository(store, user.workspace_id, paper_id, row["active_version"]).read_result(paper_id)
         text = render_reading_report_markdown(payload)
+        emit_activity(request, user, "notes_synced", resource_id=paper_id)
         return Response(text, media_type="text/markdown; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="reading-report.md"'})
 
     @api.get("/papers/{paper_id}/conversations")
@@ -480,7 +534,7 @@ def create_web_app(root=None, frontend=None):
         return {"items": rows}
 
     @api.post("/conversations/{cid}/messages", status_code=202)
-    def ask(cid: str, data: MessageInput, user: User, idempotency_key: str = Header()):
+    def ask(cid: str, data: MessageInput, request: Request, user: User, idempotency_key: str = Header()):
         conversation = owned_conversation(cid, user)
         model(user, data)
         if not idempotency_key or len(idempotency_key) > 160:
@@ -493,6 +547,9 @@ def create_web_app(root=None, frontend=None):
             job = store.enqueue(user.workspace_id, user.user_id, "chat", data.model_dump(), idempotency_key,
                                 resource_id=cid, version_id=conversation["version_id"], billable=True, db=db)
             db.execute("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?,?,?)", (uid(), cid, "user", data.content, "{}", job["id"], time.time()))
+        if not existing:
+            # QA, summaries and translation prompts all run through paper chat.
+            emit_activity(request, user, "ai_runs", resource_id=conversation["paper_id"], idempotency_key="ai:" + job["id"])
         return job_view(job)
 
     @api.post("/papers/{paper_id}/index", status_code=202)

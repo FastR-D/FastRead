@@ -3,7 +3,8 @@ import json
 import time
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
+from app.services.fastcas_telemetry import emit_activity
 from pydantic import BaseModel, Field
 
 from .auth import Principal, require_user
@@ -49,7 +50,7 @@ def register(api, store):
         return {'items': [r | {'rects': json.loads(r['rects'])} for r in rows]}
 
     @api.post('/papers/{pid}/annotations', status_code=201)
-    def annotate(pid: str, data: AnnotationInput, user: User):
+    def annotate(pid: str, data: AnnotationInput, request: Request, user: User):
         owned(user, pid)
         if not store.one('SELECT p.number FROM pages p JOIN document_versions v ON v.id=p.version_id WHERE v.paper_id=? AND v.id=? AND p.number=?', (pid, data.version_id, data.page)):
             raise LookupError('page_not_found')
@@ -60,14 +61,16 @@ def register(api, store):
         aid, now = uid(), time.time()
         with store.connect(write=True) as db:
             db.execute('INSERT INTO reading_annotations VALUES(?,?,?,?,?,?,?,?,?)', (aid, pid, data.version_id, data.page, data.quote, data.note, encode([r.model_dump() for r in data.rects]), now, now))
+        emit_activity(request, user, 'annotations_created', resource_id=pid)
         return {'id': aid}
 
     @api.patch('/papers/{pid}/annotations/{aid}')
-    def update(pid: str, aid: str, data: NoteInput, user: User):
+    def update(pid: str, aid: str, data: NoteInput, request: Request, user: User):
         owned(user, pid)
         with store.connect(write=True) as db:
             if not db.execute('UPDATE reading_annotations SET note=?,updated=? WHERE id=? AND paper_id=?', (data.note, time.time(), aid, pid)).rowcount:
                 raise LookupError('annotation_not_found')
+        emit_activity(request, user, 'edits_count', resource_id=pid)
         return {'ok': True}
 
     @api.delete('/papers/{pid}/annotations/{aid}')

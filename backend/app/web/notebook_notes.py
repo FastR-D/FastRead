@@ -1,7 +1,8 @@
 import json
 import time
 from typing import Annotated, Literal
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
+from app.services.fastcas_telemetry import emit_activity
 from pydantic import BaseModel, Field
 from .auth import Principal, require_user
 from .store import uid, encode
@@ -35,7 +36,7 @@ def register(api,store):
         rows=store.all('SELECT * FROM notebook_notes WHERE workspace_id=? AND scope=? AND scope_id=? ORDER BY updated DESC',(user.workspace_id,scope,scope_id))
         return {'items':[r|{'evidence':json.loads(r['evidence'])} for r in rows]}
     @api.post('/workspace-notes',status_code=201)
-    def create(data:NoteInput,user:User):
+    def create(data:NoteInput,request:Request,user:User):
         owned(user,data.scope,data.scope_id)
         content,evidence=data.content,'{}'
         if data.source_message_id:
@@ -48,14 +49,17 @@ def register(api,store):
         if not content.strip(): raise HTTPException(422,'笔记内容不能为空')
         with store.connect(write=True) as db:
             nid,now=uid(),time.time()
-            db.execute('INSERT OR IGNORE INTO notebook_notes VALUES(?,?,?,?,?,?,?,?,?,?)',(nid,user.workspace_id,data.scope,data.scope_id,data.title,content,evidence,data.source_message_id,now,now))
+            created = db.execute('INSERT OR IGNORE INTO notebook_notes VALUES(?,?,?,?,?,?,?,?,?,?)',(nid,user.workspace_id,data.scope,data.scope_id,data.title,content,evidence,data.source_message_id,now,now)).rowcount
             if data.source_message_id:
                 nid=db.execute('SELECT id FROM notebook_notes WHERE workspace_id=? AND scope=? AND scope_id=? AND source_message_id=?',(user.workspace_id,data.scope,data.scope_id,data.source_message_id)).fetchone()['id']
+        if created:
+            emit_activity(request, user, 'edits_count', resource_id=nid)
         return {'id':nid}
     @api.put('/workspace-notes/{nid}')
-    def edit(nid:str,data:EditInput,user:User):
+    def edit(nid:str,data:EditInput,request:Request,user:User):
         with store.connect(write=True) as db:
             if not db.execute('UPDATE notebook_notes SET title=?,content=?,updated=? WHERE id=? AND workspace_id=?',(data.title,data.content,time.time(),nid,user.workspace_id)).rowcount: raise LookupError('note_not_found')
+        emit_activity(request, user, 'edits_count', resource_id=nid)
         return {'ok':True}
     @api.delete('/workspace-notes/{nid}')
     def delete(nid:str,user:User):
