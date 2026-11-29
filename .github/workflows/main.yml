@@ -131,18 +131,16 @@ jobs:
           echo "Verified backend sidecar: $SIDECAR"
 
       # 设置 pnpm
-      # 不能用 'latest'：pnpm 11+ 要求 Node 22+，与下方 Node 20 不兼容（ERR_UNKNOWN_BUILTIN_MODULE）。
-      # lockfile 是 pnpm 9 生成；统一 pin 到 9.15.0
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: '9.15.0'
+          version: 11.25.0
 
       # 设置 Node 环境
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: 22.22.2
 
       - name: Install frontend dependencies
         working-directory: fastread-frontend

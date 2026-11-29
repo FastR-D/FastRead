@@ -34,7 +34,7 @@ jobs:
       - run: bash deploy/web/package-poppler.sh
       - uses: pnpm/action-setup@v4
         with:
-          version: 9.15.0
+          version: 11.25.0
       - uses: actions/setup-node@v4
         with:
           node-version: 24

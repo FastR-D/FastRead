@@ -2,7 +2,7 @@
   "name": "fastread",
   "private": true,
   "version": "4.1.0",
-  "packageManager": "pnpm@9.15.0",
+  "packageManager": "pnpm@11.25.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

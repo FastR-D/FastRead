@@ -1,0 +1,4 @@
+shamefullyHoist: true
+autoInstallPeers: true
+allowBuilds:
+  core-js: false # Pure JavaScript; postinstall only prints project information.

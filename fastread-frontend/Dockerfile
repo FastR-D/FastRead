@@ -1,16 +1,16 @@
 # === 前端构建阶段 ===
-# Tailwind v4 / Vite 6 需要 Node 20+，alpine + pnpm 会按 lockfile 拉 musl native binary。
-ARG NODE_BASE_IMAGE=mirror.gcr.io/library/node:20-alpine
+# pnpm 11 需要 Node 22+；alpine 构建使用 lockfile 对应的 musl 原生依赖。
+ARG NODE_BASE_IMAGE=mirror.gcr.io/library/node:22.22.2-alpine
 ARG NGINX_BASE_IMAGE=mirror.gcr.io/library/nginx:1.25-alpine
 FROM ${NODE_BASE_IMAGE} AS builder
 
-# pnpm pin 到 9.x：lockfile 是 v9 生成；pnpm 11 要求 Node 22+ 与 node:20 不兼容
-RUN npm install --global pnpm@9.15.0
+# 与项目 packageManager 保持一致。
+RUN npm install --global pnpm@11.25.0
 
 WORKDIR /app
 
 # 先复制 lockfile 利用依赖层缓存
-COPY ./fastread-frontend/package.json ./fastread-frontend/pnpm-lock.yaml ./
+COPY ./fastread-frontend/package.json ./fastread-frontend/pnpm-lock.yaml ./fastread-frontend/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
 # 再复制源代码并构建
