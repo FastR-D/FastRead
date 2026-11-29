@@ -65,6 +65,7 @@ type Principal struct {
 	IsAdmin                                                                               bool
 }
 type App struct {
+	telemetry                        *activityReporter
 	Store                            *Store
 	Mux                              *http.ServeMux
 	ValidateCASSession               func(Row) error
@@ -74,7 +75,8 @@ type App struct {
 }
 
 func NewApp(s *Store) *App {
-	a := &App{Store: s, Mux: http.NewServeMux()}
+	a := &App{Store: s, Mux: http.NewServeMux(), telemetry: newActivityReporter(s)}
+	a.RegisterTelemetry()
 	a.RegisterAuth()
 	a.RegisterResearch()
 	a.RegisterCore()
@@ -87,6 +89,9 @@ func (a *App) Handle(pattern string, h func(http.ResponseWriter, *http.Request, 
 		p, e := a.RequireUser(r)
 		if e == nil {
 			e = h(w, r, p)
+			if e == nil {
+				a.recordOperation(pattern, r, p)
+			}
 		}
 		if e != nil {
 			Fail(w, e)

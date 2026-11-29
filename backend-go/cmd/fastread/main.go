@@ -93,6 +93,7 @@ func run() error {
 		return fastread.RunWorker(ctx, s, *concurrency)
 	case "serve":
 		a := fastread.NewApp(s)
+		defer a.Close()
 		a.RegisterReading()
 		a.RegisterKnowledge()
 		a.RegisterIntegrations()
