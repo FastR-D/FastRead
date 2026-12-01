@@ -35,7 +35,7 @@ def test_gateway_routes_only_supported_arxiv_paths(monkeypatch):
 
 
 def test_gateway_configuration_fails_closed(monkeypatch):
-    monkeypatch.setenv("ARXIV_GATEWAY_URL", "http://8.219.149.159")
+    monkeypatch.setenv("ARXIV_GATEWAY_URL", "http://192.0.2.10")
     monkeypatch.setenv("ARXIV_GATEWAY_API_KEY", "test-secret")
     with pytest.raises(ArxivGatewayConfigError, match="HTTPS"):
         route_arxiv_request("https://arxiv.org/pdf/1706.03762.pdf")

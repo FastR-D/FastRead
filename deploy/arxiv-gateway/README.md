@@ -7,14 +7,15 @@ This Nginx site is deliberately not a general proxy. It exposes only:
 - `GET/HEAD /pdf/<arxiv-id>`
 - authenticated `GET/HEAD /healthz`
 
-The rendered Nginx file must replace `__GATEWAY_KEY__` with a random shared
-secret and remain readable only by root. TLS is issued for
-`8-219-149-159.sslip.io`; Certbot's webroot is `/var/www/html`.
+Render the Nginx template with `__GATEWAY_HOST__` and `__GATEWAY_KEY__` from
+private server configuration. Keep the rendered file root-readable only. Issue
+the TLS certificate for the configured hostname using the `/var/www/html` webroot.
 
-Configure the FastRead backend without committing the secret:
+Set `ARXIV_GATEWAY_URL` and `ARXIV_GATEWAY_API_KEY` as GitHub Actions secrets for
+FastDeploy, or use a private environment file for a standalone backend.
 
 ```dotenv
-ARXIV_GATEWAY_URL=https://8-219-149-159.sslip.io
+ARXIV_GATEWAY_URL=https://arxiv-gateway.example
 ARXIV_GATEWAY_API_KEY=<shared secret>
 ```
 

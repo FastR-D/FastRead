@@ -41,4 +41,4 @@ python -m app.web.migrate --source <只读快照> --root <新Web数据> --worksp
 
 最终公网切换前，保存当前后端与前端 release 链接和 Nginx 配置；重新生成静止源快照、迁移、核对，再将 HTTPS 入口指向已验收的新 Web API 和 dist。旧 release、旧共享数据保留。若验收失败，入口恢复到记录的旧 release；新 Web 数据保留隔离供诊断，不反向覆盖旧库。切换后产生的新写入须另行处理，不能通过恢复旧快照静默丢弃。
 
-2026-09-06 的执行范围仅独立候选；公网 `47.110.133.67:3015` 没有切换。候选 tunnel 的 HTTP/Secure=false 只适用于本地验收。
+2026-09-06 仅发布了独立候选。候选 tunnel 的 HTTP/Secure=false 只适用于本地验收。

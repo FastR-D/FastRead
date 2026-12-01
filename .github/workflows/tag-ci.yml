@@ -75,7 +75,6 @@ jobs:
       # Code-relative paths are supplied by the trusted FastDeploy server profile.
       runtime-env: |
         APP_PORT=3015
-        ARXIV_GATEWAY_URL=https://8-219-149-159.sslip.io
         BACKEND_HOST=127.0.0.1
         BACKEND_PORT=8584
         CHAT_EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
@@ -124,6 +123,7 @@ jobs:
       runtime-secrets: |
         {
           "ARXIV_GATEWAY_API_KEY": ${{ toJSON(secrets.ARXIV_GATEWAY_API_KEY) }},
+          "ARXIV_GATEWAY_URL": ${{ toJSON(secrets.ARXIV_GATEWAY_URL) }},
           "DATABASE_URL": ${{ toJSON(secrets.DATABASE_URL) }},
           "FASTREAD_FASTCAS_CLIENT_SECRET": ${{ toJSON(secrets.FASTREAD_FASTCAS_CLIENT_SECRET) }}
         }
