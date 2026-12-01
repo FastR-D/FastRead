@@ -71,6 +71,8 @@ jobs:
     with:
       app: fastread
       artifact-name: release-${{ github.sha }}
+      # Download the verified artifact over HTTPS before the signed URL expires.
+      transport: full
       # These values are literal KEY=value entries; do not add shell quotes.
       # Code-relative paths are supplied by the trusted FastDeploy server profile.
       runtime-env: |
