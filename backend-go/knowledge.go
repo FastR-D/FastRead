@@ -132,31 +132,41 @@ func (a *App) RegisterKnowledge() {
 			return e
 		}
 		book["papers"] = rows
+		var count int
+		if e = s.DB.QueryRow("SELECT count(*) FROM knowledge_papers WHERE knowledge_id=?", book["id"]).Scan(&count); e != nil {
+			return e
+		}
+		book["member_count"] = count
 		JSON(w, 200, book)
 		return nil
 	})
 	a.Handle("PATCH /api/knowledge-bases/{bid}", func(w http.ResponseWriter, r *http.Request, p Principal) error {
-		if _, e := a.ownedBook(p, r.PathValue("bid")); e != nil {
-			return e
-		}
 		body, e := readBody(r)
 		if e != nil {
 			return e
 		}
-		name, e := requiredText(body["name"], 1, 80)
-		if e != nil {
-			return e
+		var name, description any
+		if value, ok := body["name"]; ok {
+			if name, e = requiredText(value, 1, 80); e != nil {
+				return e
+			}
 		}
-		description, e := requiredText(body["description"], 0, 1000)
-		if e != nil {
-			return e
+		if value, ok := body["description"]; ok {
+			if description, e = requiredText(value, 0, 1000); e != nil {
+				return e
+			}
 		}
-		result, e := s.DB.Exec("UPDATE knowledge_bases SET name=?,description=? WHERE id=? AND workspace_id=?", name, description, r.PathValue("bid"), p.WorkspaceID)
+		if name == nil && description == nil {
+			return Error(422, "请提供名称或描述")
+		}
+		result, e := s.DB.Exec("UPDATE knowledge_bases SET name=COALESCE(?,name),description=COALESCE(?,description) WHERE id=? AND workspace_id=?", name, description, r.PathValue("bid"), p.WorkspaceID)
 		if e != nil {
 			return e
 		}
 		return changedJSON(w, result)
 	})
+	a.Handle("DELETE /api/knowledge-bases/{bid}", a.deleteCollection)
+	a.Handle("DELETE /api/papers/{pid}/permanent", a.deletePaper)
 	a.Handle("POST /api/knowledge-bases/{bid}/questions", func(w http.ResponseWriter, r *http.Request, p Principal) error {
 		if _, e := a.ownedBook(p, r.PathValue("bid")); e != nil {
 			return e
@@ -488,16 +498,18 @@ func (a *App) createNotebookNote(w http.ResponseWriter, r *http.Request, p Princ
 		return Error(422, "笔记内容不能为空")
 	}
 	nid := UID()
-	_, e = a.Store.DB.Exec("INSERT INTO notebook_notes VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", nid, p.WorkspaceID, scope, id, title, content, evidence, Null(source), Now(), Now())
-	if e != nil {
-		return e
-	}
-	if source != "" {
-		row, err := a.Store.One("SELECT id FROM notebook_notes WHERE workspace_id=? AND scope=? AND scope_id=? AND source_message_id=?", p.WorkspaceID, scope, id, source)
-		if err != nil {
+	e = a.Store.Transaction(func(tx *sql.Tx) error {
+		if err := a.Store.lockNoteOwner(tx, p.WorkspaceID, scope, id, false); err != nil {
 			return err
 		}
-		nid = Str(row["id"])
+		_, err := tx.Exec("INSERT INTO notebook_notes VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", nid, p.WorkspaceID, scope, id, title, content, evidence, Null(source), Now(), Now())
+		if err != nil || source == "" {
+			return err
+		}
+		return tx.QueryRow("SELECT id FROM notebook_notes WHERE workspace_id=? AND scope=? AND scope_id=? AND source_message_id=?", p.WorkspaceID, scope, id, source).Scan(&nid)
+	})
+	if e != nil {
+		return e
 	}
 	JSON(w, 201, Row{"id": nid})
 	return nil

@@ -66,6 +66,8 @@ func fileInside(root, relative string) (string, error) {
 
 func (a *App) RegisterReading() {
 	s := a.Store
+	a.Handle("GET /api/papers/{pid}/versions/{vid}/translation", a.readTranslation)
+	a.Handle("POST /api/papers/{pid}/versions/{vid}/translation", a.startTranslation)
 	a.Handle("GET /api/papers/{pid}/pages/{number}", func(w http.ResponseWriter, r *http.Request, p Principal) error {
 		paper, e := readable(s, p, r.PathValue("pid"))
 		if e != nil {

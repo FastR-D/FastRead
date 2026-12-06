@@ -78,7 +78,17 @@ try {
   scenarios.push('real settings, integration availability, CAS state and dark theme')
   await page.getByRole('tab', { name: '论文库', exact: true }).click()
   await page.getByRole('group', { name: '论文库操作' }).getByRole('button', { name: '导入论文', exact: true }).click()
-  await page.getByLabel('上传 PDF', { exact: true }).setInputFiles({ name: `browser-validation-${stamp}.pdf`, mimeType: 'application/pdf', buffer: textPdf() })
+  const buffer = textPdf()
+  await page.getByLabel('上传 PDF', { exact: true }).setInputFiles([
+    { name: `browser-validation-${stamp}.pdf`, mimeType: 'application/pdf', buffer },
+    { name: `invalid-${stamp}.pdf`, mimeType: 'application/pdf', buffer: Buffer.from('invalid') },
+    { name: `copy-${stamp}.pdf`, mimeType: 'application/pdf', buffer },
+  ])
+  await page.getByRole('button', { name: '导入所列论文（3）' }).click()
+  const progress = page.getByRole('region', { name: '导入进度' })
+  await expect(progress.getByText('已处理 3 / 3 篇')).toBeVisible({ timeout: 120000 })
+  await expect(progress.getByText(/重复跳过/).first()).toBeVisible()
+  await expect(progress.getByText(/文件不是 PDF/)).toBeVisible()
   let imported
   await expect.poll(async () => {
     const data = await (await context.request.get(`${base}/api/jobs`)).json()
@@ -91,6 +101,7 @@ try {
   await expect(page.locator('.notebook-desk')).toBeVisible({ timeout: 30000 })
   await expect(page.locator('.pdf-sheet canvas')).toBeVisible({ timeout: 30000 })
   await page.getByRole('tab', { name: '笔记', exact: true }).click()
+  await page.getByLabel('笔记分类').getByText('收藏', { exact: true }).click()
   await page.getByRole('button', { name: '新建', exact: true }).click()
   await page.getByLabel('笔记标题', { exact: true }).fill(`Browser note ${stamp}`)
   await page.getByLabel('笔记正文', { exact: true }).fill('A reading note saved through the Go API.')

@@ -193,6 +193,8 @@ func openStore(root, dsn string) (*Store, error) {
 	if dsn == "" {
 		_ = os.Chmod(filepath.Join(root, "fastread-web.sqlite3"), 0600)
 	}
+	// A server restart may interrupt file cleanup after a paper deletion commits.
+	s.cleanupDeletedPDFs()
 	return s, nil
 }
 func (s *Store) documentText(text string) any {

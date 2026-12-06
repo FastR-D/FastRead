@@ -14,6 +14,7 @@ import {
 import { API_BASE, assetUrl } from './urls'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import PdfPage from './PdfPage'
+import TranslationPane, { type TranslationAnchor, type TranslationSegment } from './TranslationPane'
 import { pdfEngine } from './pdfEngine'
 import { usePdfNavigation } from './usePdfNavigation'
 import {
@@ -29,6 +30,7 @@ import {
   Pencil,
   Trash2,
   FileDown,
+  Languages,
 } from 'lucide-react'
 type Row = Record<string, any>
 type Props = {
@@ -37,6 +39,8 @@ type Props = {
   page: number
   setPage: (p: number) => void
   api: any
+  providerId?: string
+  model?: string
   summary: string
   setSummary: (s: string) => void
   onSaved: (s: string) => void
@@ -52,13 +56,14 @@ type Props = {
   notesOpen?: boolean
   onNotesOpen?: (open: boolean) => void
 }
-let worker: any
 export default function PdfReader({
   paper,
   version,
   page,
   setPage,
   api,
+  providerId,
+  model,
   summary,
   setSummary,
   onSaved,
@@ -84,6 +89,8 @@ export default function PdfReader({
   const [noteView, setNoteView] = useState('annotations')
   const [noteFilter, setNoteFilter] = useState('')
   const [highlightMode, setHighlightMode] = useState(false)
+  const [translation, setTranslation] = useState<TranslationAnchor | null>(null)
+  const [sourcePassage, setSourcePassage] = useState<Row | null>(null)
   const navigation = usePdfNavigation(document, setPage)
   const renderZoom = fitPage ? Math.min(1, (height - 32) / (width * aspect)) : zoom
   useEffect(() => {
@@ -101,6 +108,8 @@ export default function PdfReader({
     }
   }, [document, page])
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const [status, setStatus] = useState('')
   const [annotations, setAnnotations] = useState<Row[]>([])
   const [selection, setSelection] = useState<Row | null>(null)
@@ -145,15 +154,14 @@ export default function PdfReader({
     let dead = false,
       task: any
     setDocument(null)
+    setLoadError('')
     setError('')
     setAnnotations([])
     pdfEngine()
       .then(pdf => {
         if (dead) return
-        worker ||= new pdf.PDFWorker()
         task = pdf.getDocument({
           url: file,
-          worker,
           disableStream: true,
           disableAutoFetch: true,
           rangeChunkSize: 65536,
@@ -166,7 +174,7 @@ export default function PdfReader({
         })
       })
       .catch(e => {
-        if (!dead) setError(`PDF 加载失败：${e.message}`)
+        if (!dead) setLoadError(`PDF 加载失败：${e.message}`)
       })
     api(`${base}?version=${encodeURIComponent(version)}`)
       .then((r: Row) => {
@@ -179,7 +187,7 @@ export default function PdfReader({
       dead = true
       void task?.destroy()
     }
-  }, [api, base, file, version])
+  }, [api, base, file, version, loadAttempt])
   useEffect(() => {
     setStatus('')
     setEditing('')
@@ -220,10 +228,34 @@ export default function PdfReader({
   const lastCitation = useRef<Row | null | undefined>(undefined)
   useEffect(() => {
     if (lastCitation.current !== citation) {
+      setTranslation(null)
+      setSourcePassage(null)
       setCitationTarget(page)
       lastCitation.current = citation
     }
   }, [citation, page]) // A citation remains on its original page while scrolling.
+  useEffect(() => {
+    setTranslation(null)
+    setSourcePassage(null)
+  }, [version])
+  useEffect(() => {
+    setSourcePassage(current => (current?.page === page ? current : null))
+  }, [page])
+  function openTranslation(quote = '', occurrence = 0) {
+    setTranslation({ page, quote, fraction: viewportAnchor.current.fraction, occurrence })
+  }
+  function showSource(segment?: TranslationSegment) {
+    setTranslation(null)
+    if (segment) {
+      setPage(segment.page)
+      setSourcePassage({
+        page: segment.page,
+        quote: segment.source,
+        occurrence: segment.occurrence,
+        translation: true,
+      })
+    }
+  }
   const jump = useCallback((number: number) => {
     const sheet = host.current?.querySelector<HTMLElement>(`[data-page="${number}"]`)
     if (sheet && host.current) {
@@ -331,7 +363,9 @@ export default function PdfReader({
       }}
       className={`pdf-workspace grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-3 xl:grid-rows-[minmax(0,1fr)] ${notesOpen ? 'xl:grid-cols-[minmax(0,1fr)_22rem]' : 'notes-hidden'}`}
     >
-      <div className="pdf-column fastui-section flex min-h-0 min-w-0 flex-col overflow-hidden">
+      <div
+        className={`pdf-column fastui-section flex min-h-0 min-w-0 flex-col overflow-hidden ${translation ? 'reading-translation' : ''}`}
+      >
         <Toolbar label="PDF 阅读工具" className="pdf-toolbar shrink-0">
           <Button
             variant="quiet"
@@ -447,6 +481,15 @@ export default function PdfReader({
           >
             <StickyNote size={16} />
           </Button>
+          <Button
+            variant="quiet"
+            aria-label="中文译文"
+            title="中文译文"
+            disabled={!document}
+            onClick={() => openTranslation()}
+          >
+            <Languages size={16} />
+          </Button>
         </Toolbar>
         {navigation.tool === 'find' && (
           <div className="pdf-findbar" role="search" aria-label="文内查找">
@@ -519,6 +562,12 @@ export default function PdfReader({
           <Toolbar label="选文操作" className="selection-actions shrink-0">
             <span>已选原文</span>
             <Button
+              variant="quiet"
+              onClick={() => openTranslation(selection.quote, selection.occurrence)}
+            >
+              查看对应译文
+            </Button>
+            <Button
               onClick={() => {
                 onQuote({ ...selection, paper_id: paper.id, version_id: version })
                 onNotesOpen(true)
@@ -554,7 +603,16 @@ export default function PdfReader({
           ref={host}
           onScroll={trackPage}
         >
-          {!document && <Loading label="正在载入 PDF…" />}
+          {loadError ? (
+            <Alert tone="danger">
+              {loadError}
+              <Button variant="secondary" onClick={() => setLoadAttempt(n => n + 1)}>
+                重新加载 PDF
+              </Button>
+            </Alert>
+          ) : (
+            !document && <Loading label="正在载入 PDF…" />
+          )}
           {document &&
             Array.from({ length: document.numPages }, (_, index) => (
               <PdfPage
@@ -568,9 +626,11 @@ export default function PdfReader({
                 citation={
                   navigation.tool === 'find' && navigation.hit?.page === index + 1
                     ? navigation.hit
-                    : citationTarget === index + 1
-                      ? citation
-                      : null
+                    : sourcePassage?.page === page && page === index + 1
+                      ? sourcePassage
+                      : citationTarget === index + 1
+                        ? citation
+                        : null
                 }
                 onCapture={capture}
                 onReady={pageReady}
@@ -579,6 +639,20 @@ export default function PdfReader({
               />
             ))}
         </CanvasSurface>
+        {translation && document && (
+          <TranslationPane
+            key={`${paper.id}:${version}`}
+            api={api}
+            path={`/papers/${paper.id}/versions/${version}/translation`}
+            providerId={providerId}
+            model={model}
+            anchor={translation}
+            page={page}
+            pageCount={document.numPages}
+            setPage={setPage}
+            onSource={showSource}
+          />
+        )}
       </div>
       {notesOpen && (
         <div className="reading-notes fastui-section min-h-0 min-w-0 xl:overflow-auto">
