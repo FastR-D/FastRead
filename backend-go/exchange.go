@@ -182,12 +182,18 @@ func (a *App) RegisterExchange() error {
 		saved := 0
 		for _, note := range notes {
 			paper := Str(note["paper_id"])
-			if _, e = a.Store.Paper(p.WorkspaceID, paper); e != nil {
-				continue
-			}
 			source := "fastwrite:" + r.PathValue("project") + ":" + Str(note["id"])
 			id := UID()
-			_, e = a.Store.DB.Exec("INSERT INTO notebook_notes(id,workspace_id,scope,scope_id,title,content,evidence,source_message_id,created,updated) VALUES(?,?,'paper',?,?,?,'[]',?,?,?) ON CONFLICT(workspace_id,scope,scope_id,source_message_id) DO UPDATE SET title=excluded.title,content=excluded.content,updated=excluded.updated", id, p.WorkspaceID, paper, "FastWrite · "+Str(note["title"]), Str(note["content"]), source, Now(), Now())
+			e = a.Store.Transaction(func(tx *sql.Tx) error {
+				if err := a.Store.lockNoteOwner(tx, p.WorkspaceID, "paper", paper, false); err != nil {
+					return err
+				}
+				_, err := tx.Exec("INSERT INTO notebook_notes(id,workspace_id,scope,scope_id,title,content,evidence,source_message_id,created,updated) VALUES(?,?,'paper',?,?,?,'[]',?,?,?) ON CONFLICT(workspace_id,scope,scope_id,source_message_id) DO UPDATE SET title=excluded.title,content=excluded.content,updated=excluded.updated", id, p.WorkspaceID, paper, "FastWrite · "+Str(note["title"]), Str(note["content"]), source, Now(), Now())
+				return err
+			})
+			if errors.Is(e, sql.ErrNoRows) {
+				continue
+			}
 			if e != nil {
 				return e
 			}

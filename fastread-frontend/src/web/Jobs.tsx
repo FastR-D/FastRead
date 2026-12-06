@@ -19,6 +19,7 @@ const kinds: Record<string, string> = {
   index: '构建索引',
   organize: '整理论文',
   report: '生成阅读报告',
+  translation: '生成全文中文译文',
   chat: '论文对话',
   knowledge_chat: '知识库对话',
   book_questions: '生成研究问题',

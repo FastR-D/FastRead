@@ -90,7 +90,14 @@ func claimJob(s *Store, owner string, concurrency int) (Row, error) {
 	return job, e
 }
 func runJob(parent context.Context, s *Store, job Row, owner string) {
-	ctx, cancel := context.WithTimeout(parent, 15*time.Minute)
+	jobContext := func() (context.Context, context.CancelFunc) {
+		if job["kind"] == "translation" {
+			// Each completed batch renews the deadline for the next model call.
+			return context.WithCancel(parent)
+		}
+		return context.WithTimeout(parent, 15*time.Minute)
+	}
+	ctx, cancel := jobContext()
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
@@ -183,6 +190,8 @@ func ExecuteJob(ctx context.Context, s *Store, job Row, owner string) error {
 	}
 	var result Row
 	switch kind {
+	case "translation":
+		return translatePaper(ctx, s, job, owner, payload, paper, document)
 	case "index":
 		return s.Transaction(func(tx *sql.Tx) error {
 			if e := assertLease(tx, job, owner); e != nil {

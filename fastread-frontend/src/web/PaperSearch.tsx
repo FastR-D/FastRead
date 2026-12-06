@@ -1,13 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, PanelHeader, Section, Select, TextField, Toolbar } from '@fastrd/ui-react'
 import { ArrowLeft, Search } from 'lucide-react'
-import type { Job } from './Organize'
+import { ImportProgress, importStatus, type Batch, type ImportInput } from './BatchImport'
 
 type Row = Record<string, any>
+function searchInput(paper: Row): ImportInput {
+  const url =
+    paper.pdf_url || paper.url || paper.source_url || (paper.doi && `https://doi.org/${paper.doi}`)
+  const { title, doi, authors, venue, year, abstract } = paper
+  return { label: title, url, metadata: { title, doi, authors, venue, year, abstract } }
+}
+
 export default function PaperSearch({
   api,
-  submit,
-  jobs,
+  batch,
   books,
   target,
   onTarget,
@@ -15,8 +21,7 @@ export default function PaperSearch({
   onJobs,
 }: {
   api: (path: string, method?: string, body?: unknown) => Promise<any>
-  submit: (path: string, body?: unknown) => Promise<Job>
-  jobs: Job[]
+  batch: Batch
   books: Row[]
   target: string
   onTarget: (id: string) => void
@@ -27,9 +32,15 @@ export default function PaperSearch({
   const [results, setResults] = useState<Row | null>(null)
   const [searching, setSearching] = useState(false)
   const [error, setError] = useState('')
-  const [imports, setImports] = useState<
-    Record<string, { job?: Job; pending?: boolean; error?: string }>
-  >({})
+  const [selected, setSelected] = useState<string[]>([])
+  const inputs: ImportInput[] = (results?.papers || []).map(searchInput)
+  const previous = new Map(
+    batch.items
+      .filter(item => item.origin === 'search' && item.target === target)
+      .map(item => [item.url, item])
+  )
+  const available = inputs.filter(input => input.url && !previous.has(input.url))
+  const chosen = available.filter(input => selected.includes(input.url!))
   const generation = useRef(0)
   useEffect(
     () => () => {
@@ -42,6 +53,7 @@ export default function PaperSearch({
     const current = ++generation.current
     setSearching(true)
     setError('')
+    setSelected([])
     setResults(null)
     try {
       const value = await api('/search', 'POST', { query: query.trim() })
@@ -50,16 +62,6 @@ export default function PaperSearch({
       if (generation.current === current) setError((failure as Error).message)
     } finally {
       if (generation.current === current) setSearching(false)
-    }
-  }
-  async function importPaper(url: string) {
-    if (imports[url]?.pending) return
-    setImports(value => ({ ...value, [url]: { pending: true } }))
-    try {
-      const job = await submit('/imports/url', { url })
-      setImports(value => ({ ...value, [url]: { job } }))
-    } catch (failure) {
-      setImports(value => ({ ...value, [url]: { error: (failure as Error).message } }))
     }
   }
   return (
@@ -116,6 +118,7 @@ export default function PaperSearch({
         </Select>
       </label>
       {error && <Alert tone="danger">{error}</Alert>}
+      <ImportProgress batch={batch} origin="search" />
       <div aria-live="polite" role="status">
         {searching
           ? '正在检索公开来源…'
@@ -139,21 +142,56 @@ export default function PaperSearch({
           {!results.papers?.length && (
             <p className="reading-muted">没有找到匹配的论文，试试其他标题、DOI 或关键词。</p>
           )}
+          {inputs.length > 0 && (
+            <Toolbar label="批量导入检索结果">
+              <label>
+                <input
+                  type="checkbox"
+                  disabled={!available.length}
+                  checked={chosen.length > 0 && chosen.length === available.length}
+                  onChange={e =>
+                    setSelected(e.target.checked ? available.map(input => input.url!) : [])
+                  }
+                />{' '}
+                全选当前页
+              </label>
+              <Button
+                disabled={!chosen.length}
+                onClick={() => {
+                  void batch.start(chosen, target, 'search')
+                  setSelected([])
+                }}
+              >
+                导入选中论文（{chosen.length}）
+              </Button>
+            </Toolbar>
+          )}
           {(results.papers || []).map((paper: Row, index: number) => {
-            const url =
-              paper.pdf_url ||
-              paper.url ||
-              paper.source_url ||
-              (paper.doi ? `https://doi.org/${paper.doi}` : '')
-            const imported = imports[url]
-            const job = jobs.find(item => item.id === imported?.job?.id) || imported?.job
-            const retry = job?.state === 'failed' || job?.state === 'cancelled'
+            const input = inputs[index]
+            const url = input.url
+            const imported = previous.get(url)
+            const status = imported && importStatus(imported)
             return (
               <Section
                 className="paper-search-result app-flat-section grid gap-3"
                 key={`${paper.id || url}-${index}`}
               >
                 <h2 className="fastui-heading m-0 text-base">{paper.title}</h2>
+                <label>
+                  <input
+                    type="checkbox"
+                    disabled={!url || Boolean(imported)}
+                    checked={Boolean(url && !imported && selected.includes(url))}
+                    onChange={e =>
+                      setSelected(current =>
+                        e.target.checked
+                          ? [...current, url!]
+                          : current.filter(value => value !== url)
+                      )
+                    }
+                  />{' '}
+                  选择《{paper.title}》
+                </label>
                 <p className="reading-muted m-0">
                   {paper.authors?.join(', ')}
                   {paper.year ? ` · ${paper.year}` : ''}
@@ -168,28 +206,21 @@ export default function PaperSearch({
                     </a>
                   )}
                   <Button
-                    disabled={!url || imported?.pending || Boolean(job && !retry)}
-                    loading={imported?.pending}
-                    onClick={() => void importPaper(url)}
+                    disabled={!url || Boolean(imported && status !== '失败')}
+                    onClick={() =>
+                      imported ? batch.retry(imported) : void batch.start([input], target, 'search')
+                    }
                   >
-                    {job?.state === 'succeeded'
-                      ? '已导入'
-                      : job?.state === 'needs_attention'
-                        ? '需要处理'
-                        : job && !retry
-                          ? '导入中'
-                          : retry
-                            ? '重新导入'
-                            : '导入这篇论文'}
+                    {status === '失败' ? '重新导入' : status || '导入这篇论文'}
                   </Button>
-                  {job && (
+                  {imported?.job && (
                     <Button variant="quiet" onClick={onJobs}>
                       查看任务
                     </Button>
                   )}
                 </Toolbar>
-                {(imported?.error || job?.error) && (
-                  <Alert tone="danger">{imported?.error || job?.error}</Alert>
+                {(imported?.error || imported?.job?.error) && (
+                  <Alert tone="danger">{imported?.error || imported?.job?.error}</Alert>
                 )}
               </Section>
             )
