@@ -18,7 +18,6 @@ const context = await browser.newContext({
 })
 const page = await context.newPage(),
   errors = [],
-  scenarios = [],
   writes = [],
   reads = []
 page.on('pageerror', error => errors.push(error.message))
@@ -48,6 +47,7 @@ const books = [
   },
 ]
 let failNextChat = true
+let translationRequested = false
 let notes = [],
   annotations = [],
   messages = []
@@ -134,7 +134,27 @@ await context.route('**/api/**', async route => {
   else if (/^\/papers\/[^/]+$/.test(path)) value = papers.find(p => p.id === path.split('/')[2])
   else if (path.endsWith('/conversations')) value = { id: 'conversation-1', items: [] }
   else if (path.endsWith('/reports/report-1')) value = report
-  else if (path.endsWith('/reports')) value = { items: [{ id: 'report-1', version_id: 'v1' }] }
+  else if (path.endsWith('/versions/v1/translation')) {
+    if (req.method() === 'POST') {
+      assert.equal(body.model, 'model-a')
+      assert.equal(body.provider_id, 'provider-1')
+      assert.ok(req.headers()['idempotency-key'])
+      translationRequested = true
+      value = { state: 'queued' }
+    } else {
+      value = translationRequested
+        ? {
+            state: 'succeeded',
+            segments: Array.from({ length: 40 }, (_, i) => ({
+              id: i + 1,
+              page: i + 1,
+              source: 'Research methods and reproducible evidence.',
+              zh: `第 ${i + 1} 页的研究方法与可复现证据。`,
+            })),
+          }
+        : { state: 'new' }
+    }
+  } else if (path.endsWith('/reports')) value = { items: [{ id: 'report-1', version_id: 'v1' }] }
   else if (path.endsWith('/annotations')) {
     if (body) annotations.push({ id: 'annotation-1', ...body })
     value = { items: annotations }
@@ -260,6 +280,27 @@ try {
     selected.addRange(range)
   })
   await page.locator('[data-page="20"]').dispatchEvent('mouseup')
+  await page.getByRole('button', { name: '查看对应译文' }).click()
+  const translation = page.getByRole('region', { name: '全文中文译文' })
+  await translation.getByRole('button', { name: '生成全文中文译文' }).click()
+  const aligned = translation.locator('article[data-selected="true"]')
+  await expect(aligned).toContainText('第 20 页的研究方法与可复现证据。')
+  await translation.getByRole('button', { name: '下一页' }).click()
+  const zh = translation.locator('article p')
+  await expect(zh).toHaveText('第 21 页的研究方法与可复现证据。')
+  await zh.evaluate(el => {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    const selection = window.getSelection()
+    selection.removeAllRanges()
+    selection.addRange(range)
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+  })
+  await expect(translation).toHaveCount(0)
+  await expect(number).toHaveValue('21')
+  await expect(page.locator('[data-page="21"] .citation-highlights mark')).toHaveCount(1)
+  await number.fill('20')
+  await expect(page.getByRole('button', { name: '添加批注', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '添加批注', exact: true }).click()
   await page.getByLabel('当前页批注', { exact: true }).fill('Continuous reader annotation')
   await page.getByRole('button', { name: '保存批注', exact: true }).click()
@@ -397,7 +438,7 @@ try {
   }
   assert.deepEqual(errors, [])
   console.log(
-    'PASS continuous PDF, compact toolbar, document find/outline, fit page, highlights, notes, assistant-ui send/retry/drafts, viewport sizing and downloads'
+    'PASS continuous PDF, full translation and bidirectional selection, compact toolbar, document find/outline, fit page, highlights, notes, assistant-ui send/retry/drafts, viewport sizing and downloads'
   )
 } finally {
   await browser.close()

@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -84,7 +85,7 @@ func parsePDF(ctx context.Context, path string) (Row, []Row, error) {
 	return meta, pages, nil
 }
 
-func downloadPaper(ctx context.Context, address string) ([]byte, string, error) {
+func downloadPaper(ctx context.Context, address string, citation Row) ([]byte, string, error) {
 	current, addressURL := address, (*url.URL)(nil)
 	var e error
 	addressURL, e = url.Parse(address)
@@ -141,7 +142,7 @@ func downloadPaper(ctx context.Context, address string) ([]byte, string, error) 
 		if len(data) > 4<<20 {
 			return nil, "", errors.New("paper page too large")
 		}
-		next := findPDFLink(string(data))
+		next := readPaperPage(string(data), citation)
 		if next == "" {
 			return nil, "", errors.New("paper page has no PDF link")
 		}
@@ -154,20 +155,47 @@ func downloadPaper(ctx context.Context, address string) ([]byte, string, error) 
 	return nil, "", errors.New("PDF redirect limit reached")
 }
 func findPDFLink(page string) string {
+	return readPaperPage(page, Row{})
+}
+
+func readPaperPage(page string, citation Row) string {
 	tags := regexp.MustCompile(`(?is)<meta\s+[^>]+>`).FindAllString(page, -1)
-	attribute := regexp.MustCompile(`(?i)([\w:-]+)\s*=\s*["']([^"']*)["']`)
+	attribute := regexp.MustCompile(`(?i)([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+	pdf := ""
+	authors := []string{}
 	for _, tag := range tags {
 		attrs := map[string]string{}
 		for _, m := range attribute.FindAllStringSubmatch(tag, -1) {
-			attrs[strings.ToLower(m[1])] = m[2]
+			attrs[strings.ToLower(m[1])] = strings.TrimSpace(html.UnescapeString(m[2] + m[3]))
 		}
 		name := strings.ToLower(attrs["name"])
 		if name == "" {
 			name = strings.ToLower(attrs["property"])
 		}
-		if name == "citation_pdf_url" || name == "eprints.document_url" {
-			return attrs["content"]
+		value := attrs["content"]
+		if value == "" {
+			continue
 		}
+		switch name {
+		case "citation_pdf_url", "eprints.document_url":
+			pdf = value
+		case "citation_title", "dc.title":
+			citation["title"] = trimRunes(value, 300)
+		case "citation_author", "dc.creator":
+			authors = append(authors, trimRunes(value, 300))
+		case "citation_doi":
+			citation["doi"] = trimRunes(value, 300)
+		case "citation_journal_title", "citation_conference_title":
+			citation["venue"] = trimRunes(value, 300)
+		case "citation_publication_date":
+			citation["year"] = yearFromDate(value)
+		}
+	}
+	if len(authors) > 0 {
+		citation["authors"] = authors
+	}
+	if pdf != "" {
+		return pdf
 	}
 	for _, m := range regexp.MustCompile(`(?i)href\s*=\s*["']([^"']+\.pdf(?:\?[^"']*)?)["']`).FindAllStringSubmatch(page, -1) {
 		return m[1]
@@ -212,8 +240,14 @@ func executeImport(ctx context.Context, s *Store, job Row, owner string, payload
 	relative := Str(payload["path"])
 	address := Str(payload["url"])
 	if Str(job["kind"]) == "import_url" {
-		data, finalURL, e := downloadPaper(ctx, address)
+		citation := Row{"url": address}
+		data, finalURL, e := downloadPaper(ctx, address, citation)
 		if e != nil {
+			if payload["allow_metadata_only"] == true && ctx.Err() == nil {
+				if record := resolveImportCitation(ctx, citation, payload); record != nil {
+					return saveImportCitation(s, job, owner, record, Str(payload["knowledge_id"]))
+				}
+			}
 			return e
 		}
 		address = finalURL
@@ -234,11 +268,15 @@ func executeImport(ctx context.Context, s *Store, job Row, owner string, payload
 	if e != nil {
 		return e
 	}
+	metadata["pdf_sha256"], e = pdfSHA256(path)
+	if e != nil {
+		return e
+	}
 	if address != "" {
 		metadata["url"] = address
 		metadata["source_url"] = Str(payload["url"])
 	}
-	for _, key := range []string{"title", "authors", "venue", "doi", "year"} {
+	for _, key := range []string{"title", "authors", "venue", "doi", "year", "abstract"} {
 		if value, ok := payload[key]; ok && value != nil && Str(value) != "" {
 			metadata[key] = value
 		}
@@ -254,6 +292,7 @@ func executeImport(ctx context.Context, s *Store, job Row, owner string, payload
 	config, modelErr := app.ChooseModel(principal, Str(payload["provider_id"]), Str(payload["model"]))
 	bid := Str(payload["knowledge_id"])
 	var result Row
+	var addedToBook bool
 	e = s.Transaction(func(tx *sql.Tx) error {
 		if e := assertLease(tx, job, owner); e != nil {
 			return e
@@ -270,9 +309,21 @@ func executeImport(ctx context.Context, s *Store, job Row, owner string, payload
 			if _, e = One(tx, "SELECT id FROM knowledge_bases WHERE id=? AND workspace_id=?", bid, principal.WorkspaceID); e != nil {
 				return e
 			}
-			if _, e = tx.Exec("INSERT INTO knowledge_papers VALUES(?,?,'manual',?) ON CONFLICT DO NOTHING", bid, result["paper_id"], Now()); e != nil {
+			membership, err := tx.Exec("INSERT INTO knowledge_papers VALUES(?,?,'manual',?) ON CONFLICT DO NOTHING", bid, result["paper_id"], Now())
+			if err != nil {
+				return err
+			}
+			count, e := membership.RowsAffected()
+			if e != nil {
 				return e
 			}
+			addedToBook = count > 0
+		}
+		if result["deduplicated"] == true {
+			if _, e = tx.Exec("INSERT INTO pending_pdf_deletions(file_path) VALUES(?) ON CONFLICT DO NOTHING", relative); e != nil {
+				return e
+			}
+			return completeJob(tx, job, result)
 		}
 		organize, ok := payload["organize"].(bool)
 		if !ok {
@@ -293,10 +344,59 @@ func executeImport(ctx context.Context, s *Store, job Row, owner string, payload
 		}
 		return completeJob(tx, job, result)
 	})
-	if e == nil && bid != "" {
+	if e == nil && result["deduplicated"] == true {
+		s.cleanupDeletedPDFs()
+	}
+	if e == nil && (addedToBook || bid != "" && result["deduplicated"] != true) {
 		app.scheduleQuestions(principal, bid)
 	}
 	return e
+}
+
+func pdfSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	hash := sha256.New()
+	if _, err = io.Copy(hash, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func (s *Store) matchingVersion(tx *sql.Tx, paperID, fingerprint, binaryDigest string) (Row, error) {
+	version, err := One(tx, "SELECT id FROM document_versions WHERE paper_id=? AND fingerprint=?", paperID, fingerprint)
+	if err != sql.ErrNoRows || binaryDigest == "" {
+		return version, err
+	}
+	// Older readers used extracted text or parser metadata for the version digest.
+	// Verify their actual PDFs, keeping historical IDs and exported fingerprints intact.
+	versions, err := Rows(tx, "SELECT id,metadata,file_path FROM document_versions WHERE paper_id=? ORDER BY created DESC", paperID)
+	if err != nil {
+		return nil, err
+	}
+	for _, old := range versions {
+		if Str(Object(old["metadata"])["pdf_sha256"]) != "" || Str(old["file_path"]) == "" {
+			continue
+		}
+		path, err := fileInside(s.Root, Str(old["file_path"]))
+		if err != nil {
+			return nil, err
+		}
+		digest, err := pdfSHA256(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if digest == binaryDigest {
+			return old, nil
+		}
+	}
+	return nil, sql.ErrNoRows
 }
 
 func (s *Store) ingestDocument(tx *sql.Tx, workspace string, metadata Row, pages []Row, file, paperID string) (Row, error) {
@@ -305,23 +405,20 @@ func (s *Store) ingestDocument(tx *sql.Tx, workspace string, metadata Row, pages
 	}
 	content := sha256.Sum256([]byte(Encode(pages)))
 	fingerprint := hex.EncodeToString(content[:])
-	identity := "content:" + fingerprint
-	identities := []string{identity}
-	if doi := strings.ToLower(strings.TrimSpace(Str(metadata["doi"]))); doi != "" {
-		doi = strings.TrimPrefix(doi, "https://doi.org/")
-		identity = "doi:" + doi
-		identities = append(identities, identity)
+	textKey := "content:" + fingerprint
+	citationKeys := citationIdentities(metadata)
+	identities := append([]string{}, citationKeys...)
+	if len(citationKeys) == 0 {
+		identities = append(identities, textKey)
 	}
-	arxiv := regexp.MustCompile(`(?:arxiv\.org/(?:abs|pdf)/)(\d{4}\.\d{4,5}|[a-z-]+/\d{7})`)
-	if match := arxiv.FindStringSubmatch(Str(metadata["url"])); len(match) > 1 {
-		key := "arxiv:" + match[1]
-		identities = append(identities, key)
-		if strings.HasPrefix(identity, "content:") {
-			identity = key
-		}
-		metadata["arxiv_id"] = match[1]
+	binaryDigest := Str(metadata["pdf_sha256"])
+	if binaryDigest != "" {
+		fingerprint = binaryDigest
+		identities = append(identities, "pdf:"+binaryDigest)
 	}
+	identity := identities[0]
 	var existing Row
+	var old Row
 	var e error
 	if paperID != "" {
 		existing, e = One(tx, "SELECT * FROM papers WHERE id=? AND workspace_id=? AND archived=0", paperID, workspace)
@@ -330,6 +427,9 @@ func (s *Store) ingestDocument(tx *sql.Tx, workspace string, metadata Row, pages
 		}
 	} else {
 		for _, key := range identities {
+			if key == textKey && binaryDigest != "" {
+				continue // Try exact bytes and citation identifiers before a text-only match.
+			}
 			row, err := One(tx, "SELECT p.* FROM papers p JOIN paper_identities i ON i.paper_id=p.id WHERE i.workspace_id=? AND i.identity=?", workspace, key)
 			if err == nil {
 				if existing != nil && Str(existing["id"]) != Str(row["id"]) {
@@ -346,27 +446,52 @@ func (s *Store) ingestDocument(tx *sql.Tx, workspace string, metadata Row, pages
 				return nil, e
 			}
 		}
+		if existing == nil && binaryDigest != "" {
+			// Older imports may have only a text alias. Equal text alone must
+			// not merge papers from unrelated URLs (e.g. identical OCR output).
+			candidate, err := One(tx, "SELECT p.* FROM papers p JOIN paper_identities i ON i.paper_id=p.id WHERE i.workspace_id=? AND i.identity=?", workspace, textKey)
+			if err != nil && err != sql.ErrNoRows {
+				return nil, err
+			}
+			if candidate != nil {
+				if len(citationKeys) == 0 {
+					existing = candidate
+				} else {
+					for _, key := range citationIdentities(Object(candidate["metadata"])) {
+						if slices.Contains(citationKeys, key) {
+							existing = candidate
+							break
+						}
+					}
+				}
+				if existing == nil {
+					old, err = s.matchingVersion(tx, Str(candidate["id"]), fingerprint, binaryDigest)
+					if err != nil && err != sql.ErrNoRows {
+						return nil, err
+					}
+					if old != nil {
+						existing = candidate
+					}
+				}
+			}
+		}
 	}
 	if existing != nil {
 		paperID = Str(existing["id"])
 		oldMeta := Object(existing["metadata"])
-		if Str(oldMeta["source"]) == "fastnews" {
-			for _, key := range []string{"title", "authors", "year", "venue", "abstract", "url", "external_id"} {
+		if Str(oldMeta["source"]) == "fastnews" || oldMeta["awaiting_file"] == true {
+			for _, key := range []string{"title", "authors", "doi", "year", "venue", "abstract", "url", "external_id"} {
 				if value := oldMeta[key]; value != nil && Str(value) != "" {
 					metadata[key] = value
 				}
 			}
-			metadata["source"] = "fastnews"
+			metadata["source"] = oldMeta["source"]
 			metadata["awaiting_file"] = false
 		}
-		if version := Str(existing["active_version"]); version != "" {
-			oldPages, e := Rows(tx, "SELECT number AS page,text FROM pages WHERE version_id=? ORDER BY number", version)
-			if e != nil {
+		if old == nil {
+			old, e = s.matchingVersion(tx, paperID, fingerprint, binaryDigest)
+			if e != nil && e != sql.ErrNoRows {
 				return nil, e
-			}
-			if Encode(oldPages) == Encode(pages) {
-				_, e = tx.Exec("UPDATE papers SET archived=0 WHERE id=?", paperID)
-				return Row{"paper_id": paperID, "version_id": version, "deduplicated": true}, e
 			}
 		}
 	} else {
@@ -381,31 +506,27 @@ func (s *Store) ingestDocument(tx *sql.Tx, workspace string, metadata Row, pages
 			return nil, e
 		}
 	}
-	old, e := One(tx, "SELECT id FROM document_versions WHERE paper_id=? AND fingerprint=?", paperID, fingerprint)
+	if old != nil {
+		_, e = tx.Exec("UPDATE papers SET archived=0 WHERE id=?", paperID)
+		return Row{"paper_id": paperID, "version_id": old["id"], "deduplicated": true}, e
+	}
 	version := UID()
-	duplicate := e == nil
-	if duplicate {
-		version = Str(old["id"])
-	} else if e != sql.ErrNoRows {
+	_, e = tx.Exec("INSERT INTO document_versions VALUES(?,?,?,?,?,?)", version, paperID, fingerprint, Encode(metadata), file, Now())
+	if e != nil {
 		return nil, e
-	} else {
-		_, e = tx.Exec("INSERT INTO document_versions VALUES(?,?,?,?,?,?)", version, paperID, fingerprint, Encode(metadata), file, Now())
-		if e != nil {
+	}
+	for _, page := range pages {
+		if _, e = tx.Exec("INSERT INTO pages VALUES(?,?,?)", version, page["page"], s.documentText(Str(page["text"]))); e != nil {
 			return nil, e
 		}
-		for _, page := range pages {
-			if _, e = tx.Exec("INSERT INTO pages VALUES(?,?,?)", version, page["page"], s.documentText(Str(page["text"]))); e != nil {
+		for ordinal, text := range chunkText(Str(page["text"]), 1600) {
+			if _, e = tx.Exec("INSERT INTO evidence_chunks VALUES(?,?,?,?,?)", fmt.Sprintf("%s:p%v:c%d", version, page["page"], ordinal), version, page["page"], ordinal, s.documentText(text)); e != nil {
 				return nil, e
-			}
-			for ordinal, text := range chunkText(Str(page["text"]), 1600) {
-				if _, e = tx.Exec("INSERT INTO evidence_chunks VALUES(?,?,?,?,?)", fmt.Sprintf("%s:p%v:c%d", version, page["page"], ordinal), version, page["page"], ordinal, s.documentText(text)); e != nil {
-					return nil, e
-				}
 			}
 		}
 	}
 	_, e = tx.Exec("UPDATE papers SET title=?,metadata=?,active_version=?,archived=0 WHERE id=?", metadata["title"], Encode(metadata), version, paperID)
-	return Row{"paper_id": paperID, "version_id": version, "deduplicated": duplicate}, e
+	return Row{"paper_id": paperID, "version_id": version, "deduplicated": false}, e
 }
 
 func yearFromDate(v string) any {

@@ -33,17 +33,19 @@ import {
   PanelLeftOpen,
   Search,
   Download,
-  Upload,
   PanelRightClose,
   PanelRightOpen,
 } from 'lucide-react'
 import PdfReader from './PdfReader'
+import PendingPaper from './PendingPaper'
 import ResearchChat, { ResearchMessages } from './ResearchChat'
 import { ComposerPrimitive, ThreadPrimitive } from '@assistant-ui/react'
 import ReadingStudio from './ReadingStudio'
 import type { Evidence, ReadingMode, RepositoryRequest } from './readingModel'
 import Neighbors from './Neighbors'
 import { PaperTools } from './Knowledge'
+import { BulkPaperActions, CollectionSettings } from './LibraryActions'
+import { ImportFields } from './BatchImport'
 import { AppDialog, WorkbenchSidebar, WorkspaceTabs } from './Chrome'
 type Row = Record<string, any>
 export default function NotebookDesk({
@@ -56,14 +58,14 @@ export default function NotebookDesk({
   onHome,
   onExternal,
   onSearch,
+  importBatch,
 }: Row) {
   const scope = target.book_id ? 'book' : 'paper',
     scopeId = target.book_id || target.paper_id
   const { paper_id: targetPaperId, page: targetPage, version: targetVersion } = target
   const [sourcesOpen, setSourcesOpen] = useState(true)
   const [notesOpen, setNotesOpen] = useState(true)
-  const uploadInput = useRef<HTMLInputElement>(null)
-  const [uploading, setUploading] = useState(false)
+  const [importTarget, setImportTarget] = useState<string>(target.book_id || '')
   const [readingView, setReadingView] = useState('source')
   const [reportHistory, setReportHistory] = useState<Row[]>([])
   const [selectedReportId, setSelectedReportId] = useState('')
@@ -75,6 +77,8 @@ export default function NotebookDesk({
     [sources, setSources] = useState<Row[]>([])
   const [checked, setChecked] = useState<string[]>([]),
     [filter, setFilter] = useState('')
+  const [managingSources, setManagingSources] = useState(false)
+  const [managedSources, setManagedSources] = useState<string[]>([])
   const [paper, setPaper] = useState<Row | null>(null),
     [page, setPage] = useState(target.page || 1),
     [version, setVersion] = useState('')
@@ -94,8 +98,7 @@ export default function NotebookDesk({
     [busy, setBusy] = useState(false),
     [report, setReport] = useState<Row | null>(null)
   const [adding, setAdding] = useState(false),
-    [library, setLibrary] = useState<Row[]>([]),
-    [url, setUrl] = useState('')
+    [library, setLibrary] = useState<Row[]>([])
   const [allBooks, setAllBooks] = useState<Row[]>([]),
     [neighborTag, setNeighborTag] = useState(''),
     [matrix, setMatrix] = useState(false)
@@ -140,7 +143,9 @@ export default function NotebookDesk({
       setPaper(p)
       setSummary(localStorage.getItem(`notes:${id}`) ?? p.summary)
       localStorage.setItem(`desk-current:${scope}:${scopeId}`, id)
-      const v = location?.version_id || location?.document_version_id || p.active_version
+      const v = p.active_version
+        ? location?.version_id || location?.document_version_id || p.active_version
+        : ''
       setVersion(v)
       const count =
         p.versions.find((item: Row) => item.id === v)?.page_count || p.metadata.page_count || 1
@@ -167,6 +172,7 @@ export default function NotebookDesk({
     const list: Row[] = b ? b.papers : [await api(`/papers/${scopeId}`)]
     setBook(b)
     setSources(list)
+    setManagedSources(previous => previous.filter(id => list.some(p => p.id === id)))
     const firstLoad = initial.current
     let saved: string[] | null = null
     try {
@@ -189,8 +195,16 @@ export default function NotebookDesk({
           chosen.id,
           targetVersion || targetPage ? { version_id: targetVersion, page: targetPage } : undefined
         )
-    } else if (!activePaper.current && list.length) {
-      await open(list[0].id)
+    } else if (!list.some(p => p.id === activePaper.current)) {
+      if (list.length) await open(list[0].id)
+      else {
+        ++generation.current
+        activePaper.current = ''
+        setPaper(null)
+        setVersion('')
+        setQuote(null)
+        setCitation(null)
+      }
     }
   }, [api, scope, scopeId, targetPaperId, targetPage, targetVersion, open])
   useEffect(() => {
@@ -217,6 +231,10 @@ export default function NotebookDesk({
   }, [action, api, messagePath, revision])
   const paperId = paper?.id
   const activeVersion = version || paper?.active_version
+  const attachedVersion = sources.find(source => source.id === paperId)?.active_version
+  useEffect(() => {
+    if (paperId && !paper?.active_version && attachedVersion) void action(() => open(paperId))
+  }, [action, open, paperId, paper?.active_version, attachedVersion])
   useEffect(() => {
     if (!paperId) return
     let dead = false
@@ -802,6 +820,9 @@ export default function NotebookDesk({
     </Section>
   )
   const paneId = `research-${scopeId}-${pane}`
+  const filteredSources = sources.filter(p => p.title.toLowerCase().includes(filter.toLowerCase()))
+  const sourceSelection = managingSources ? managedSources : checked
+  const setSourceSelection = managingSources ? setManagedSources : setChecked
   const paneHeader = (
     <WorkspaceTabs
       equal
@@ -865,8 +886,23 @@ export default function NotebookDesk({
       >
         <div className="desk-sources grid min-w-0 content-start gap-5 p-4">
           <h1 className="fastui-heading m-0 text-base">{book?.name || '论文阅读'}</h1>
+          {book && (
+            <CollectionSettings api={api} book={book} refresh={loadSources} onDeleted={onHome} />
+          )}
           <PanelHeader className="section-heading">
             <h2 className="fastui-heading m-0 text-base">资料</h2>
+            {book && (
+              <Button
+                variant="quiet"
+                aria-pressed={managingSources}
+                onClick={() => {
+                  setManagedSources([])
+                  setManagingSources(!managingSources)
+                }}
+              >
+                {managingSources ? '结束管理' : '管理资料'}
+              </Button>
+            )}
             <Button
               className="quiet"
               onClick={() =>
@@ -890,44 +926,60 @@ export default function NotebookDesk({
           />
           <label className="select-sources fastui-field">
             <Checkbox
-              checked={!!sources.length && checked.length === sources.length}
-              onChange={e => setChecked(e.target.checked ? sources.map(p => p.id) : [])}
+              aria-label={managingSources ? '选择全部可见资料' : '选择全部问答参考'}
+              checked={
+                managingSources
+                  ? filteredSources.length > 0 &&
+                    filteredSources.every(p => managedSources.includes(p.id))
+                  : !!sources.length && checked.length === sources.length
+              }
+              onChange={e => {
+                if (managingSources)
+                  setManagedSources(e.target.checked ? filteredSources.map(p => p.id) : [])
+                else setChecked(e.target.checked ? sources.map(p => p.id) : [])
+              }}
             />
-            选择全部{' '}
+            {managingSources ? '选择可见资料' : '选择全部问答参考'}{' '}
             <span>
-              {checked.length} / {sources.length}
+              {sourceSelection.length} / {sources.length}
             </span>
           </label>
           <ActivityRail label="知识库资料" className="max-h-64 overflow-auto lg:max-h-none">
-            {sources
-              .filter(p => p.title.toLowerCase().includes(filter.toLowerCase()))
-              .map(p => (
-                <ListRow
-                  className="desk-source"
-                  aria-current={paper?.id === p.id ? 'true' : undefined}
-                  key={p.id}
+            {filteredSources.map(p => (
+              <ListRow
+                className="desk-source"
+                aria-current={paper?.id === p.id ? 'true' : undefined}
+                key={p.id}
+              >
+                <Checkbox
+                  aria-label={`${managingSources ? '管理资料' : '问答参考'} ${p.title}`}
+                  checked={sourceSelection.includes(p.id)}
+                  onChange={e =>
+                    setSourceSelection(ids =>
+                      e.target.checked ? [...ids, p.id] : ids.filter(id => id !== p.id)
+                    )
+                  }
+                />
+                <Button
+                  className="h-auto text-left whitespace-normal"
+                  aria-pressed={paper?.id === p.id}
+                  onClick={() => void action(() => open(p.id))}
+                  type="button"
+                  variant="navigation"
                 >
-                  <Checkbox
-                    aria-label={`问答参考 ${p.title}`}
-                    checked={checked.includes(p.id)}
-                    onChange={e =>
-                      setChecked(ids =>
-                        e.target.checked ? [...ids, p.id] : ids.filter(id => id !== p.id)
-                      )
-                    }
-                  />
-                  <Button
-                    className="h-auto text-left whitespace-normal"
-                    aria-pressed={paper?.id === p.id}
-                    onClick={() => void action(() => open(p.id))}
-                    type="button"
-                    variant="navigation"
-                  >
-                    <span>{p.title}</span>
-                  </Button>
-                </ListRow>
-              ))}
+                  <span>{p.title}</span>
+                </Button>
+              </ListRow>
+            ))}
           </ActivityRail>
+          {book && managingSources && (
+            <BulkPaperActions
+              api={api}
+              book={book}
+              items={sources.filter(p => managedSources.includes(p.id))}
+              refresh={loadSources}
+            />
+          )}
         </div>
       </WorkbenchSidebar>
       <div className="desk-reading flex min-h-0 min-w-0 flex-col gap-5 p-4 xl:p-5">
@@ -947,8 +999,14 @@ export default function NotebookDesk({
             </span>
             <h2 className="fastui-heading m-0 text-base">{paper?.title || '添加资料，开始阅读'}</h2>
           </div>
+          {(!paper || !version) && (
+            <Button variant="quiet" onClick={onSearch}>
+              <Search size={16} />
+              搜索论文
+            </Button>
+          )}
         </div>
-        {paper && (
+        {paper && version && (
           <Toolbar label="阅读工作区视图" className="reading-view-toolbar">
             <SegmentedControl
               label="阅读视图"
@@ -1020,7 +1078,20 @@ export default function NotebookDesk({
             )}
           </Toolbar>
         )}
-        {paper && readingView === 'reading' ? (
+        {paper && !paper.active_version ? (
+          <PendingPaper
+            key={paper.id}
+            metadata={paper.metadata || {}}
+            api={api}
+            refresh={loadSources}
+            upload={file => {
+              const data = new FormData()
+              data.set('paper_id', paper.id)
+              data.set('file', file)
+              return api('/imports/pdf', 'POST', data, crypto.randomUUID())
+            }}
+          />
+        ) : paper && readingView === 'reading' ? (
           <ReadingStudio
             key={`${paper.id}:${report?.id || 'new'}`}
             paper={paper as { id: string; title: string; active_version?: string }}
@@ -1045,6 +1116,8 @@ export default function NotebookDesk({
             page={page}
             setPage={setPage}
             api={api}
+            providerId={providerId}
+            model={model}
             summary={summary}
             setSummary={setSummary}
             onSaved={s => setPaper(p => (p ? { ...p, summary: s } : p))}
@@ -1176,70 +1249,24 @@ export default function NotebookDesk({
         </div>
       </AppDialog>
       <AppDialog open={adding} onClose={() => setAdding(false)} title="添加资料" size="md">
-        <form
-          onSubmit={e => {
-            e.preventDefault()
-            void action(async () => {
-              await submit('/imports/url', { url, knowledge_id: target.book_id || '' })
-              setUrl('')
-              setAdding(false)
-            })
-          }}
-          className="grid min-w-0 gap-3"
-        >
+        <div className="import-fields">
           <label className="fastui-field">
-            论文链接
-            <TextField
-              value={url}
-              onChange={e => setUrl(e.target.value)}
-              type="url"
-              required
-              placeholder="https://arxiv.org/pdf/…"
-              className="w-full"
-            />
+            目标知识库
+            <Select
+              aria-label="添加资料目标知识库"
+              value={importTarget}
+              onChange={e => setImportTarget(e.target.value)}
+            >
+              <option value="">自动归类</option>
+              {allBooks.map(b => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </Select>
           </label>
-          <Button type="submit" variant="primary">
-            导入链接
-          </Button>
-        </form>
-        <Section className="source-upload-section">
-          <h3 className="fastui-heading m-0 text-sm">上传 PDF</h3>
-          <p>选择本地 PDF 文件，添加到当前资料库。</p>
-          <TextField
-            ref={uploadInput}
-            className="source-file-input"
-            aria-label="上传资料 PDF"
-            type="file"
-            accept="application/pdf,.pdf"
-            disabled={uploading}
-            onChange={e => {
-              const file = e.target.files?.[0]
-              e.target.value = ''
-              if (!file) return
-              void action(async () => {
-                setUploading(true)
-                try {
-                  const data = new FormData()
-                  data.set('file', file)
-                  data.set('knowledge_id', target.book_id || '')
-                  await submit('/imports/pdf', data)
-                  setAdding(false)
-                } finally {
-                  setUploading(false)
-                }
-              })
-            }}
-          />
-          <Button
-            variant="secondary"
-            loading={uploading}
-            disabled={uploading}
-            onClick={() => uploadInput.current?.click()}
-          >
-            <Upload size={16} />
-            选择 PDF 文件
-          </Button>
-        </Section>
+          <ImportFields batch={importBatch} target={importTarget} deskPicker />
+        </div>
         {scope === 'book' && library.some(p => !sources.some(s => s.id === p.id)) && (
           <>
             <h3 className="fastui-heading m-0 text-sm">从资料库添加</h3>

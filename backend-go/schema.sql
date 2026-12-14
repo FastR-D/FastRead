@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS papers(id TEXT PRIMARY KEY, workspace_id TEXT NOT NUL
  active_version TEXT, created REAL NOT NULL, archived INTEGER NOT NULL DEFAULT 0, UNIQUE(workspace_id,identity));
 CREATE TABLE IF NOT EXISTS paper_identities(workspace_id TEXT NOT NULL REFERENCES workspaces(id),
  identity TEXT NOT NULL, paper_id TEXT NOT NULL REFERENCES papers(id), PRIMARY KEY(workspace_id,identity));
+CREATE TABLE IF NOT EXISTS pending_pdf_deletions(file_path TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS document_versions(id TEXT PRIMARY KEY, paper_id TEXT NOT NULL REFERENCES papers(id),
  fingerprint TEXT NOT NULL, metadata TEXT NOT NULL, file_path TEXT, created REAL NOT NULL,
  UNIQUE(paper_id,fingerprint));
@@ -37,6 +38,11 @@ CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL 
  UNIQUE(workspace_id,dedupe_key));
 CREATE INDEX IF NOT EXISTS jobs_claim ON jobs(state,available,created);
 CREATE INDEX IF NOT EXISTS jobs_workspace ON jobs(workspace_id,created);
+CREATE TABLE IF NOT EXISTS translation_batches(
+ version_id TEXT NOT NULL REFERENCES document_versions(id) ON DELETE CASCADE,
+ provider_id TEXT NOT NULL, model TEXT NOT NULL, start_segment INTEGER NOT NULL,
+ content TEXT NOT NULL, glossary TEXT NOT NULL,
+ PRIMARY KEY(version_id,provider_id,model,start_segment));
 CREATE INDEX IF NOT EXISTS papers_page ON papers(workspace_id,created,id);
 CREATE TABLE IF NOT EXISTS report_versions(id TEXT PRIMARY KEY, paper_id TEXT NOT NULL REFERENCES papers(id),
  version_id TEXT NOT NULL REFERENCES document_versions(id), job_id TEXT UNIQUE REFERENCES jobs(id),

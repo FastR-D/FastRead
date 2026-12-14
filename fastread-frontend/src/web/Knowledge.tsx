@@ -32,6 +32,7 @@ import ReactMarkdown from './Markdown'
 import { OrganizeButton } from './Organize'
 import IntegrationActions from './Integrations'
 import { AppDialog } from './Chrome'
+import { BulkPaperActions } from './LibraryActions'
 type Row = Record<string, any>
 type Props = {
   api: (path: string, method?: string, body?: unknown, key?: string) => Promise<any>
@@ -177,6 +178,7 @@ export default function Knowledge(
     initialTag?: string
     onOpenBook?: (id: string) => void
     onImport?: () => void
+    onLibraryChange?: () => Promise<unknown>
     onSearch?: () => void
   }
 ) {
@@ -229,6 +231,8 @@ export default function Knowledge(
         setBook(null)
         setPapers(result.items)
         setTotal(result.total)
+        if (offset > 0 && !result.items.length)
+          setOffset(Math.max(0, Math.ceil(result.total / 20) * 20 - 20))
       }
     },
     [api, bookId, offset, tag]
@@ -468,6 +472,15 @@ export default function Knowledge(
           <IntegrationActions api={api} paperIds={selected} providerId={providerId} model={model} />
         </Toolbar>
       )}
+      <BulkPaperActions
+        api={api}
+        book={book}
+        items={papers.filter(p => selected.includes(p.id))}
+        refresh={async () => {
+          setSelected([])
+          await Promise.all([reload(), props.onLibraryChange?.()])
+        }}
+      />
       <Toolbar label="论文视图与筛选" className="library-filter-toolbar">
         <span className="library-search-field">
           <Search size={16} />
@@ -635,11 +648,11 @@ export default function Knowledge(
                 <Button
                   className="paper-open"
                   variant="quiet"
-                  aria-label="阅读原文"
+                  aria-label={p.active_version ? '阅读原文' : '查看题录'}
                   onClick={() => void action(() => openPaper(p.id))}
                 >
                   <ArrowUpRight size={17} />
-                  <span>阅读</span>
+                  <span>{p.active_version ? '阅读' : '查看题录'}</span>
                 </Button>
                 <Button
                   variant="icon"

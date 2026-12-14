@@ -6,6 +6,7 @@ import {
   ActivityRail,
   Alert,
   Button,
+  Checkbox,
   Loading,
   PanelHeader,
   Section,
@@ -17,9 +18,11 @@ import {
 import LocalLogin from './LocalLogin'
 import FastCASAccount from './FastCASAccount'
 import Knowledge from './Knowledge'
+import { BulkPaperActions } from './LibraryActions'
 import { OrganizeProvider, type Job } from './Organize'
 import NotebookDesk from './NotebookDesk'
 import PaperSearch from './PaperSearch'
+import { ImportFields, useBatchImport } from './BatchImport'
 import Jobs from './Jobs'
 import {
   AppDialog,
@@ -154,6 +157,7 @@ export default function WebApp({
   const [total, setTotal] = useState(0)
   const [offset, setOffset] = useState(0)
   const [archived, setArchived] = useState(false)
+  const [archiveSelection, setArchiveSelection] = useState<string[]>([])
   const [jobs, setJobs] = useState<Job[]>([])
   const [providers, setProviders] = useState<Row[]>([])
   const [providerId, setProviderId] = useState('')
@@ -170,7 +174,8 @@ export default function WebApp({
   const [books, setBooks] = useState<Row[]>([])
   const [libraryDialog, setLibraryDialog] = useState<'import' | null>(null)
   const [importBook, setImportBook] = useState('')
-  const [importUrl, setImportUrl] = useState(handoffBody?.url || arrival.get('url') || '')
+  const initialImportUrl = handoffBody?.url || arrival.get('url') || ''
+  const importBatch = useBatchImport(submitJob, jobs, api, metadataModel)
   useEffect(() => colorMode.subscribe(() => setThemeMode(colorMode.mode)), [])
   useEffect(() => {
     if (handoff || arrival.has('url') || arrival.has('pending')) setLibraryDialog('import')
@@ -192,6 +197,9 @@ export default function WebApp({
     ])
     setPapers(data.items)
     setTotal(data.total)
+    setArchiveSelection(current => current.filter(id => data.items.some((p: Row) => p.id === id)))
+    if (offset > 0 && !data.items.length)
+      setOffset(Math.max(0, Math.ceil(data.total / 20) * 20 - 20))
     setBooks(libraries.items)
   }, [offset, archived])
   async function retryFastNews() {
@@ -289,11 +297,14 @@ export default function WebApp({
       clearInterval(timer)
     }
   }, [user, loadLibrary])
-  async function submitJob(path: string, body?: unknown) {
+  async function submitJob(path: string, body?: unknown, key?: string) {
     if (path.startsWith('/imports/')) {
-      if (body instanceof FormData) body.set('knowledge_id', importBook)
-      else body = { ...(body as Row), knowledge_id: importBook }
-      if (metadataModel) {
+      if (body instanceof FormData) {
+        if (!body.has('knowledge_id')) body.set('knowledge_id', importBook)
+      } else body = { knowledge_id: importBook, ...(body as Row) }
+      const hasProvider =
+        body instanceof FormData ? body.has('provider_id') : (body as Row).provider_id !== undefined
+      if (metadataModel && !hasProvider) {
         const [provider_id, model] = metadataModel.split('|')
         if (body instanceof FormData) {
           body.set('provider_id', provider_id)
@@ -301,9 +312,9 @@ export default function WebApp({
         } else body = { ...(body as Row), provider_id, model }
       }
     }
-    const job = await api(path, 'POST', body, crypto.randomUUID())
+    const job = await api(path, 'POST', body, key || crypto.randomUUID())
     setJobs(current => [job, ...current.filter(j => j.id !== job.id)])
-    setNotice(path.endsWith('/organize') ? '' : '任务已交给服务器，关闭网页后仍会继续。')
+    if (!key) setNotice(path.endsWith('/organize') ? '' : '任务已交给服务器，关闭网页后仍会继续。')
     return job
   }
   const modelOptions = providers.flatMap(p =>
@@ -348,6 +359,7 @@ export default function WebApp({
               setDeskTarget(null)
               setPapers([])
               setJobs([])
+              importBatch.reset()
             })
           }
         />
@@ -409,51 +421,16 @@ export default function WebApp({
                 ))}
               </Select>
             </label>
-            <form
-              className="grid gap-3"
-              onSubmit={e => {
-                e.preventDefault()
-                void action(() =>
-                  submitJob('/imports/url', {
-                    url: importUrl,
-                    source: handoffBody ? 'fastnews' : arrival.get('source') || '',
-                    external_id: handoffBody?.external_id || arrival.get('external_id') || '',
-                  })
-                )
-              }}
-            >
-              <label className="fastui-field">
-                论文链接
-                <TextField
-                  name="url"
-                  value={importUrl}
-                  onChange={e => setImportUrl(e.target.value)}
-                  type="url"
-                  placeholder="https://arxiv.org/pdf/…"
-                  required
-                />
-              </label>
-              <Button type="submit">导入链接</Button>
-            </form>
-            <label className="fastui-field">
-              上传 PDF
-              <TextField
-                aria-label="上传 PDF"
-                type="file"
-                accept="application/pdf"
-                onChange={e => {
-                  const file = e.target.files?.[0]
-                  if (!file) return
-                  const data = new FormData()
-                  data.set('file', file)
-                  const paperId =
-                    handoff?.status === 'received' ? handoff.receipt.id : arrival.get('pending')
-                  if (paperId) data.set('paper_id', paperId)
-                  void action(() => submitJob('/imports/pdf', data))
-                  e.target.value = ''
-                }}
-              />
-            </label>
+            <ImportFields
+              batch={importBatch}
+              target={importBook}
+              initialUrl={initialImportUrl}
+              source={handoffBody ? 'fastnews' : arrival.get('source') || ''}
+              externalId={handoffBody?.external_id || arrival.get('external_id') || ''}
+              paperId={
+                handoff?.status === 'received' ? handoff.receipt.id : arrival.get('pending') || undefined
+              }
+            />
           </div>
         </AppDialog>
         {section !== 'library' ? (
@@ -608,6 +585,7 @@ export default function WebApp({
             {deskTarget ? (
               <NotebookDesk
                 key={deskTarget.book_id || deskTarget.paper_id}
+                importBatch={importBatch}
                 target={deskTarget}
                 api={api}
                 action={action}
@@ -741,8 +719,7 @@ export default function WebApp({
                   ) : libraryPage === 'search' ? (
                     <PaperSearch
                       api={api}
-                      submit={submitJob}
-                      jobs={jobs}
+                      batch={importBatch}
                       books={books}
                       target={importBook}
                       onTarget={setImportBook}
@@ -762,8 +739,23 @@ export default function WebApp({
                         </div>
                       </div>
                       {!papers.length && <p className="reading-muted">暂无归档论文。</p>}
+                      <BulkPaperActions
+                        archived
+                        api={api}
+                        items={papers.filter(p => archiveSelection.includes(p.id))}
+                        refresh={loadLibrary}
+                      />
                       {papers.map(p => (
                         <div className="archive-row" key={p.id}>
+                          <Checkbox
+                            aria-label={`选择论文 ${p.title}`}
+                            checked={archiveSelection.includes(p.id)}
+                            onChange={e =>
+                              setArchiveSelection(ids =>
+                                e.target.checked ? [...ids, p.id] : ids.filter(id => id !== p.id)
+                              )
+                            }
+                          />
                           <FileText size={20} />
                           <div>
                             <strong>{p.title}</strong>
@@ -807,6 +799,7 @@ export default function WebApp({
                   ) : (
                     <Knowledge
                       key={libraryEpoch}
+                      onLibraryChange={loadLibrary}
                       onSearch={() => {
                         setImportBook('')
                         setSearchReturn(null)

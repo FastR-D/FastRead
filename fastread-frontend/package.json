@@ -14,6 +14,8 @@
     "test": "vitest run",
     "test:fastui:browser": "node scripts/fastui-browser.mjs",
     "test:go:browser": "node scripts/go-web-browser.mjs",
+    "test:pdf-availability:browser": "node scripts/pdf-availability-browser.mjs",
+    "test:library-actions:browser": "node scripts/library-actions-browser.mjs",
     "test:fastcas:browser": "node scripts/fastcas-modes-browser.mjs",
     "test:fastnews:browser": "node scripts/fastnews-browser.mjs",
     "test:fastnews:auth:browser": "node scripts/fastnews-auth-browser.mjs",

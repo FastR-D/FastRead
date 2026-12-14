@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { mergeHighlightRects } from './highlightRects'
 import { pdfEngine } from './pdfEngine'
+import { compactPdfText } from './pdfText'
 type Row = Record<string, any>
 export default function PdfPage({
   document,
@@ -35,6 +36,7 @@ export default function PdfPage({
   const visible = nearby || force
   const [ready, setReady] = useState(false),
     [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
   const [citationRects, setCitationRects] = useState<Row[]>([]),
     [citationMissing, setCitationMissing] = useState(false)
   useLayoutEffect(() => {
@@ -105,7 +107,7 @@ export default function PdfPage({
       render?.cancel()
       layer?.cancel()
     }
-  }, [document, page, width, zoom, visible])
+  }, [document, page, width, zoom, visible, attempt])
   useEffect(() => {
     setCitationRects([])
     setCitationMissing(false)
@@ -114,18 +116,26 @@ export default function PdfPage({
     const positions: {
       node: Node
       offset: number
+      end: number
     }[] = []
     let normalized = ''
     let node: Node | null
     while ((node = walker.nextNode())) {
       const value = node.textContent || ''
-      for (let i = 0; i < value.length; i++)
-        if (!/\s/.test(value[i])) {
-          normalized += value[i].toLowerCase()
-          positions.push({ node, offset: i })
-        }
+      let offset = 0
+      for (const glyph of value) {
+        const shown = citation.translation
+          ? compactPdfText(glyph)
+          : glyph.replace(/\s/g, '').toLowerCase()
+        normalized += shown
+        for (let i = 0; i < shown.length; i++)
+          positions.push({ node, offset, end: offset + glyph.length })
+        offset += glyph.length
+      }
     }
-    const needle = String(citation.quote).replace(/\s/g, '').toLowerCase()
+    const needle = citation.translation
+      ? compactPdfText(citation.quote)
+      : String(citation.quote).replace(/\s/g, '').toLowerCase()
     let start = normalized.indexOf(needle)
     for (let i = 0; i < (citation.occurrence || 0) && start >= 0; i++)
       start = normalized.indexOf(needle, start + needle.length)
@@ -137,7 +147,7 @@ export default function PdfPage({
       first = positions[start],
       last = positions[start + needle.length - 1]
     range.setStart(first.node, first.offset)
-    range.setEnd(last.node, last.offset + 1)
+    range.setEnd(last.node, last.end)
     const bounds = surface.current.getBoundingClientRect()
     const rects = Array.from(range.getClientRects())
       .filter(r => r.width > 0 && r.height > 0)
@@ -181,7 +191,13 @@ export default function PdfPage({
         }
       })
       .filter(r => r.width > 0 && r.height > 0)
-    const picked = { quote, rects: mergeHighlightRects(rects), page }
+    const range = s.getRangeAt(0)
+    const prefix = range.cloneRange()
+    prefix.selectNodeContents(text.current!)
+    prefix.setEnd(range.startContainer, range.startOffset)
+    const needle = compactPdfText(quote)
+    const occurrence = needle ? compactPdfText(prefix.toString()).split(needle).length - 1 : 0
+    const picked = { quote, rects: mergeHighlightRects(rects), page, occurrence }
     onCapture(picked)
   }
   return (
@@ -200,6 +216,9 @@ export default function PdfPage({
       {error && (
         <p role="alert" className="pdf-page-message">
           {error}
+          <button type="button" onClick={() => setAttempt(n => n + 1)}>
+            重试此页
+          </button>
         </p>
       )}
       {citationMissing && (
@@ -213,7 +232,7 @@ export default function PdfPage({
         ref={canvas}
         aria-label={`PDF 第 ${page} 页`}
       />
-      {!ready && <span className="pdf-page-placeholder">第 {page} 页</span>}
+      {!ready && !error && <span className="pdf-page-placeholder">第 {page} 页</span>}
       <div aria-hidden={!ready} ref={text} className="textLayer" />
       <div className="citation-highlights pointer-events-none absolute inset-0 z-1">
         {citationRects.map((r, i) => (
