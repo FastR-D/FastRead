@@ -440,7 +440,10 @@ try {
       await expect(active).toHaveCSS('border-radius', '4px')
       await expect(active).toHaveCSS('box-shadow', 'none')
       await active.hover()
-      await expect(active).toHaveCSS('background-color', 'rgb(8, 97, 77)')
+      await expect(active).toHaveCSS(
+        'background-color',
+        mode === 'light' ? 'rgb(21, 95, 184)' : 'rgb(14, 99, 156)'
+      )
       await expect(active.locator('..')).toHaveCSS('border-top-width', '0px')
       await active.focus()
       await page.keyboard.press('End')
@@ -555,7 +558,7 @@ try {
   ).toBeVisible()
   const guideButton = page.getByRole('button', { name: '阅读导览', exact: true })
   await guideButton.hover()
-  await expect(guideButton).toHaveCSS('background-color', 'rgb(8, 97, 77)')
+  await expect(guideButton).toHaveCSS('background-color', 'rgb(21, 95, 184)')
   await page.screenshot({ animations: 'disabled', path: `${artifacts}/guide-light.png` })
   await page.getByRole('button', { name: '收起资料列表' }).click()
   await page.screenshot({ animations: 'disabled', path: `${artifacts}/focus-light.png` })

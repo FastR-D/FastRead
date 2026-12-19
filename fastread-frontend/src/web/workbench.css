@@ -11,7 +11,7 @@
   --fastui-height-md: 36px;
   --read-content-width: 780px;
   --read-sidebar-width: 232px;
-  --read-accent-text: #08614d;
+  --read-accent-text: var(--fastui-primary);
 }
 :root[data-fastui-theme='light'] {
   --fastui-page: #ffffff;
@@ -24,17 +24,9 @@
   --fastui-muted: #8b929d;
   --fastui-border: #eaecef;
   --fastui-border-strong: #cdd3db;
-  --fastui-primary: #08614d;
-  --fastui-primary-hover: #064c3d;
-  --fastui-focus: #159775;
-  --fastui-selected: #e9f5ef;
 }
 :root[data-fastui-theme='dark'] {
-  --read-accent-text: #78d4bb;
-  --fastui-primary: #08614d;
-  --fastui-primary-hover: #08725a;
-  --fastui-focus: #59c7a3;
-  --fastui-selected: #183b33;
+  --read-accent-text: var(--fastui-selected-text);
 }
 * {
   box-sizing: border-box;
