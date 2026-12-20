@@ -311,7 +311,14 @@ export function ImportFields({
             ...urls.map(url => ({
               label: url,
               url,
-              metadata: url === initialUrl ? { source, external_id: externalId } : {},
+              metadata:
+                url === initialUrl
+                  ? {
+                      source,
+                      external_id: externalId,
+                      ...(paperId ? { paper_id: paperId } : {}),
+                    }
+                  : {},
             })),
             ...files.map(file => ({ label: file.name, file })),
           ]

@@ -16,6 +16,7 @@ import { ListFooter, ListTable, PageHeading, pageSize } from './ListPage'
 const kinds: Record<string, string> = {
   import_pdf: '导入 PDF',
   import_url: '链接导入',
+  import_fastnews: '批量导入论文',
   index: '构建索引',
   organize: '整理论文',
   report: '生成阅读报告',

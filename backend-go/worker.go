@@ -171,6 +171,8 @@ func ExecuteJob(ctx context.Context, s *Store, job Row, owner string) error {
 	switch kind {
 	case "import_pdf", "import_url":
 		return executeImport(ctx, s, job, owner, payload)
+	case "import_fastnews":
+		return executeFastNewsImport(ctx, s, job, owner, payload)
 	case "organize", "knowledge_chat", "book_questions":
 		return executeKnowledge(ctx, s, job, owner, payload)
 	case "research_directions":

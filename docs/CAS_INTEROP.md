@@ -25,6 +25,15 @@ CAS 登录返回后保留原论文、知识库或设置入口。跳转只恢复�
 
 将该服务身份的密钥仅配置到 FastRead 后端的 `FASTREAD_SYNC_CLIENT_SECRET`。不要将交互登录客户端改为服务身份。未配置服务密钥时不显示 CAS 一键连接按钮，手动连接仍可用。
 
+反方向（FastNews → FastRead 论文批量导入）使用独立服务身份：
+
+- 客户端 ID：`fastnews-sync`。
+- grant：仅 `client_credentials`。
+- scope：`fastnews:import`。
+- resources：FastRead **实际配置的 CAS client ID**（即 `FASTREAD_FASTCAS_CLIENT_ID`）。
+
+其密钥只配置到 FastNews 的 `FASTNEWS_SYNC_CLIENT_SECRET`。FastRead 新增 `POST /api/integrations/fastnews/knowledge-bases` 与 `POST /api/integrations/fastnews/import`，校验该服务令牌后按 `{subject}` 解析本端 active 绑定与唯一 owner 工作区；元数据与知识库成员同步写入，PDF 由 `import_fastnews` 编排任务扇出 `import_url` 子任务异步下载。未配置该服务身份时 FastNews 隐藏批量导入入口。
+
 地址配置：
 
 | 应用 | 配置 | 用途 |

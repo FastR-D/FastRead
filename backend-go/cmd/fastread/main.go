@@ -103,6 +103,7 @@ func run() error {
 		if err = a.RegisterExchange(); err != nil {
 			return err
 		}
+		a.RegisterFastNewsImport()
 		if *frontend != "" {
 			directory, err := filepath.Abs(*frontend)
 			if err != nil {

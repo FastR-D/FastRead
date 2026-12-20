@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FastRead FastNews batch import receipt",
+  "type": "object",
+  "required": ["knowledge_base_id", "batch_job_id", "results"],
+  "properties": {
+    "knowledge_base_id": {"type": "string", "minLength": 1},
+    "batch_job_id": {"type": "string", "minLength": 1},
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["external_id", "paper_id", "created", "pdf"],
+        "properties": {
+          "external_id": {"type": "string"},
+          "paper_id": {"type": "string", "minLength": 1},
+          "created": {"type": "boolean"},
+          "pdf": {"type": "string", "enum": ["queued", "has_pdf", "no_url"]}
+        }
+      }
+    }
+  },
+  "description": "A receipt means metadata and knowledge-base membership are persisted. pdf=queued means an import job will download the PDF asynchronously; has_pdf means a document version already existed; no_url means no downloadable address was supplied."
+}

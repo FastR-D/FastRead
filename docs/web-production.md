@@ -38,6 +38,19 @@ intake is deduplicated within that workspace. Users attach their PDF through
 `POST /api/imports/pdf` with multipart `file` and `paper_id`. Reading endpoints
 return a request to upload the PDF until a document version exists.
 
+### FastNews batch import (service token)
+
+FastNews can batch-import papers into a user's knowledge base with the
+`fastnews-sync` service identity (scope `fastnews:import`, audience = this
+deployment's FastCAS client ID). `POST /api/integrations/fastnews/knowledge-bases`
+lists the subject's knowledge bases and `POST /api/integrations/fastnews/import`
+upserts metadata, adds `knowledge_papers(origin='fastnews')`, and schedules an
+`import_fastnews` orchestrator job that fans out `import_url` downloads
+(arXiv `abs→pdf`, `citation_pdf_url`) within the workspace job-queue cap. The
+wire contract lives in `contracts/fastnews-import/v1/`. No FastRead environment
+variable is required beyond the existing FastCAS configuration; registration of
+the service client happens in FastCAS (see `docs/CAS_INTEROP.md`).
+
 ## Build, delivery, and rollback
 
 Build the frontend using `pnpm install --frozen-lockfile` and `pnpm run build`
