@@ -11,6 +11,7 @@ import {
   Section,
   Select,
   StatusBar,
+  TextArea,
   TextField,
   Toolbar,
 } from '@fastrd/ui-react'
@@ -413,27 +414,51 @@ export default function WebApp({
               className="grid gap-3"
               onSubmit={e => {
                 e.preventDefault()
-                void action(() =>
-                  submitJob('/imports/url', {
-                    url: importUrl,
-                    source: handoffBody ? 'fastnews' : arrival.get('source') || '',
-                    external_id: handoffBody?.external_id || arrival.get('external_id') || '',
-                  })
-                )
+                const urls = importUrl
+                  .split(/\r?\n/)
+                  .map(value => value.trim())
+                  .filter(Boolean)
+                if (!urls.length) return
+                void action(async () => {
+                  const pendingPaper =
+                    handoff?.status === 'received' ? handoff.receipt.id : arrival.get('pending') || ''
+                  for (const [index, url] of urls.entries()) {
+                    let parsed: URL
+                    try {
+                      parsed = new URL(url)
+                    } catch {
+                      throw new Error(`论文链接无效：${url}`)
+                    }
+                    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+                      throw new Error(`论文链接无效：${url}`)
+                    const fromHandoff = Boolean(handoffBody && url === handoffBody.url)
+                    await submitJob('/imports/url', {
+                      url,
+                      ...(index === 0 && pendingPaper ? { paper_id: pendingPaper } : {}),
+                      source: fromHandoff ? 'fastnews' : arrival.get('source') || '',
+                      external_id: fromHandoff ? handoffBody?.external_id || '' : '',
+                    })
+                  }
+                  setImportUrl('')
+                  setLibraryDialog(null)
+                })
               }}
             >
               <label className="fastui-field">
-                论文链接
-                <TextField
-                  name="url"
+                论文链接（每行一个，支持批量导入多篇）
+                <TextArea
+                  aria-label="论文链接"
                   value={importUrl}
                   onChange={e => setImportUrl(e.target.value)}
-                  type="url"
-                  placeholder="https://arxiv.org/pdf/…"
+                  placeholder={'https://arxiv.org/pdf/…\nhttps://…'}
                   required
                 />
               </label>
-              <Button type="submit">导入链接</Button>
+              <Button type="submit">
+                {importUrl.split(/\r?\n/).filter(value => value.trim()).length > 1
+                  ? '批量导入链接'
+                  : '导入链接'}
+              </Button>
             </form>
             <label className="fastui-field">
               上传 PDF

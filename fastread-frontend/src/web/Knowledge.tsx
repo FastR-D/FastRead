@@ -26,6 +26,7 @@ import {
   ArrowUpRight,
   MoreHorizontal,
   Search,
+  Trash2,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from './Markdown'
@@ -247,6 +248,29 @@ export default function Knowledge(
     setBookId('')
     setOffset(0)
   }
+  async function removePapers(ids: string[]) {
+    if (!ids.length) return
+    const question =
+      ids.length === 1
+        ? '删除这篇论文？删除后会移入「归档论文」，可随时恢复。'
+        : `删除选中的 ${ids.length} 篇论文？删除后会移入「归档论文」，可随时恢复。`
+    if (!window.confirm(question)) return
+    await action(async () => {
+      let failure: unknown = null
+      for (const id of ids) {
+        try {
+          await api(`/papers/${id}`, 'DELETE')
+        } catch (error) {
+          failure = error
+          break
+        }
+      }
+      setActionPaper(null)
+      setSelected(current => current.filter(id => !ids.includes(id)))
+      await reload()
+      if (failure) throw failure
+    })
+  }
   async function ask() {
     setBusy(true)
     try {
@@ -466,6 +490,15 @@ export default function Knowledge(
             label="AI 整理"
           />
           <IntegrationActions api={api} paperIds={selected} providerId={providerId} model={model} />
+          <Button
+            variant="danger"
+            disabled={!selected.length}
+            onClick={() => void removePapers(selected)}
+            type="button"
+          >
+            <Trash2 size={16} />
+            删除论文
+          </Button>
         </Toolbar>
       )}
       <Toolbar label="论文视图与筛选" className="library-filter-toolbar">
@@ -700,6 +733,10 @@ export default function Knowledge(
                   移出知识库
                 </Button>
               )}
+              <Button variant="danger" onClick={() => void removePapers([actionPaper.id])}>
+                <Trash2 size={16} />
+                删除论文
+              </Button>
             </Toolbar>
           </>
         )}

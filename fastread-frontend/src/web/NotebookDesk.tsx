@@ -788,14 +788,14 @@ export default function NotebookDesk({
           <Button
             variant="danger"
             onClick={() => {
-              if (window.confirm('归档这篇论文？可在归档列表恢复。'))
+              if (window.confirm('删除这篇论文？删除后会移入「归档论文」，可随时恢复。'))
                 void action(async () => {
                   await api(`/papers/${paper.id}`, 'DELETE')
                   onHome()
                 })
             }}
           >
-            归档论文
+            删除论文
           </Button>
         </Toolbar>
       )}

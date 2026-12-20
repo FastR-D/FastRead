@@ -1,0 +1,54 @@
+{
+  "knowledge_bases_request": {"subject": "fixture-subject"},
+  "knowledge_bases_response": {
+    "items": [{"id": "kb-1", "name": "Fixture Library", "description": "", "paper_count": 1}]
+  },
+  "import_request": {
+    "subject": "fixture-subject",
+    "knowledge_base_id": "kb-1",
+    "organize": false,
+    "papers": [
+      {
+        "external_id": "news-fixture-1",
+        "title": "共享契约 / scientific evidence",
+        "authors": ["Alice", "Bob"],
+        "abstract": "A synthetic abstract.",
+        "url": "https://arxiv.org/abs/2401.00001",
+        "venue": "Fixture Conference",
+        "year": "2026"
+      },
+      {
+        "external_id": "news-fixture-2",
+        "title": "Metadata only",
+        "authors": [],
+        "url": ""
+      }
+    ]
+  },
+  "import_receipt": {
+    "knowledge_base_id": "kb-1",
+    "batch_job_id": "<generated>",
+    "results": [
+      {"external_id": "news-fixture-1", "paper_id": "<generated>", "created": true, "pdf": "queued"},
+      {"external_id": "news-fixture-2", "paper_id": "<generated>", "created": true, "pdf": "no_url"}
+    ]
+  },
+  "repeat_receipt": {
+    "knowledge_base_id": "kb-1",
+    "batch_job_id": "<same as first>",
+    "results": [
+      {"external_id": "news-fixture-1", "paper_id": "<same as first>", "created": false, "pdf": "queued"},
+      {"external_id": "news-fixture-2", "paper_id": "<same as first>", "created": false, "pdf": "no_url"}
+    ]
+  },
+  "invalid": [
+    {"reason": "missing Idempotency-Key header", "status": 400},
+    {"reason": "empty papers", "status": 422},
+    {"reason": "duplicate external_id within batch", "status": 422},
+    {"reason": "javascript: URL", "status": 422},
+    {"reason": "credentials in URL", "status": 422},
+    {"reason": "knowledge base in another workspace", "status": 422},
+    {"reason": "unknown subject", "status": 409},
+    {"reason": "queue-depth guard hit", "status": 429}
+  ]
+}

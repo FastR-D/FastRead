@@ -270,7 +270,11 @@ func executeImport(ctx context.Context, s *Store, job Row, owner string, payload
 			if _, e = One(tx, "SELECT id FROM knowledge_bases WHERE id=? AND workspace_id=?", bid, principal.WorkspaceID); e != nil {
 				return e
 			}
-			if _, e = tx.Exec("INSERT INTO knowledge_papers VALUES(?,?,'manual',?) ON CONFLICT DO NOTHING", bid, result["paper_id"], Now()); e != nil {
+			origin := Str(payload["origin"])
+			if origin == "" {
+				origin = "manual"
+			}
+			if _, e = tx.Exec("INSERT INTO knowledge_papers VALUES(?,?,?,?) ON CONFLICT DO NOTHING", bid, result["paper_id"], origin, Now()); e != nil {
 				return e
 			}
 		}
