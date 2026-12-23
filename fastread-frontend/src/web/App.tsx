@@ -274,12 +274,19 @@ export default function WebApp({
   useEffect(() => {
     if (!user) return
     let stopped = false,
-      previous: string | undefined
+      previous: string | undefined,
+      signature = ''
     async function refresh() {
+      if (stopped || document.hidden) return
       try {
         const data = await api('/jobs')
         if (stopped) return
-        setJobs(data.items)
+        // Unchanged polls must not re-render the whole workspace every 3s.
+        const next = JSON.stringify(data.items)
+        if (next !== signature) {
+          signature = next
+          setJobs(data.items)
+        }
         const completed = data.items
           .filter((j: Row) => j.state === 'succeeded')
           .map((j: Row) => j.id)
@@ -292,9 +299,14 @@ export default function WebApp({
     }
     void refresh()
     const timer = setInterval(refresh, 3000)
+    const onVisible = () => {
+      if (!document.hidden) void refresh()
+    }
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
       stopped = true
       clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [user, loadLibrary])
   async function submitJob(path: string, body?: unknown, key?: string) {

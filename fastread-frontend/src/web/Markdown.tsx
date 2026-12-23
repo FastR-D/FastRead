@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react'
+import { lazy, memo, Suspense } from 'react'
 import type { Components } from 'react-markdown'
 
 export type MarkdownProps = {
@@ -9,10 +9,12 @@ export type MarkdownProps = {
 }
 const Renderer = lazy(() => import('./MarkdownRenderer'))
 
-export default function Markdown(props: MarkdownProps) {
+// Memoized so unchanged content (chat history, reports, notes) is not parsed
+// again whenever the surrounding workspace re-renders.
+export default memo(function Markdown(props: MarkdownProps) {
   return (
     <Suspense fallback={<div className="break-words whitespace-pre-wrap">{props.children}</div>}>
       <Renderer {...props} />
     </Suspense>
   )
-}
+})

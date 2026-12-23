@@ -17,7 +17,8 @@ import {
   SegmentedControl,
 } from '@fastrd/ui-react'
 import { API_BASE } from './urls'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { Components } from 'react-markdown'
 import ReactMarkdown from './Markdown'
 import {
   FileText,
@@ -48,6 +49,57 @@ import { BulkPaperActions, CollectionSettings } from './LibraryActions'
 import { ImportFields } from './BatchImport'
 import { AppDialog, WorkbenchSidebar, WorkspaceTabs } from './Chrome'
 type Row = Record<string, any>
+const NO_SOURCES: Row[] = []
+// Chat answers and saved notes are re-rendered on every workspace update; keep
+// their Markdown (and KaTeX) output untouched unless the content changes.
+const CitedMarkdown = memo(function CitedMarkdown({
+  content,
+  evidence,
+  onLocate,
+}: {
+  content: string
+  evidence?: Row
+  onLocate: (ev: Row) => void
+}) {
+  const sources: Row[] = evidence?.sources || NO_SOURCES
+  const linked = useMemo(() => {
+    const find = (id: string) =>
+      sources.find((r: Row, i: number) => String(r.id || `S${i + 1}`) === id || `S${i + 1}` === id)
+    return content.replace(/\[(S?\d+)\]/g, (whole, value) => {
+      const id = value.startsWith('S') ? value : `S${value}`
+      return find(id) ? `[${value}](#citation-${id})` : whole
+    })
+  }, [content, sources])
+  const components = useMemo<Components>(() => {
+    const find = (id: string) =>
+      sources.find((r: Row, i: number) => String(r.id || `S${i + 1}`) === id || `S${i + 1}` === id)
+    return {
+      a: ({ href, children }) => {
+        const ev = href?.startsWith('#citation-') ? find(href.slice(10)) : null
+        return ev ? (
+          <Button
+            className="inline-citation inline-flex"
+            title={ev.quote || ev.exact_quote}
+            onClick={() => onLocate(ev)}
+            type="button"
+            variant="quiet"
+          >
+            {children}
+          </Button>
+        ) : (
+          <a href={href} target="_blank" rel="noreferrer" className="fastui-link break-words">
+            {children}
+          </a>
+        )
+      },
+    }
+  }, [sources, onLocate])
+  return (
+    <ReactMarkdown math gfm components={components}>
+      {linked}
+    </ReactMarkdown>
+  )
+})
 export default function NotebookDesk({
   target,
   api,
@@ -130,9 +182,9 @@ export default function NotebookDesk({
     setNotes((await api(`/workspace-notes?scope=${scope}&scope_id=${scopeId}`)).items)
   }, [api, scope, scopeId])
   const open = useCallback(
-    async (id: string, location?: Row) => {
+    async (id: string, location?: Row, preloaded?: Row | null) => {
       const request = ++generation.current
-      const p = await api(`/papers/${id}`)
+      const p = preloaded && preloaded.id === id ? preloaded : await api(`/papers/${id}`)
       if (request !== generation.current) return
       if (activePaper.current !== id) {
         setReport(null)
@@ -168,6 +220,13 @@ export default function NotebookDesk({
     [api, scope, scopeId]
   )
   const loadSources = useCallback(async () => {
+    // Start loading the paper that will be opened in parallel with the source
+    // list so opening a collection does not wait for two round trips.
+    const preferred = targetPaperId || localStorage.getItem(`desk-current:${scope}:${scopeId}`)
+    const preloaded =
+      initial.current && scope === 'book' && preferred
+        ? api(`/papers/${preferred}`).catch(() => null)
+        : null
     const b = scope === 'book' ? await api(`/knowledge-bases/${scopeId}`) : null
     const list: Row[] = b ? b.papers : [await api(`/papers/${scopeId}`)]
     setBook(b)
@@ -188,13 +247,20 @@ export default function NotebookDesk({
     )
     if (initial.current) {
       initial.current = false
-      const preferred = targetPaperId || localStorage.getItem(`desk-current:${scope}:${scopeId}`)
       const chosen = list.find((p: Row) => p.id === preferred) || list[0]
-      if (chosen)
+      if (chosen) {
+        const detail =
+          scope === 'paper'
+            ? list[0]
+            : preloaded && preferred === chosen.id
+              ? await preloaded
+              : null
         await open(
           chosen.id,
-          targetVersion || targetPage ? { version_id: targetVersion, page: targetPage } : undefined
+          targetVersion || targetPage ? { version_id: targetVersion, page: targetPage } : undefined,
+          detail
         )
+      }
     } else if (!list.some(p => p.id === activePaper.current)) {
       if (list.length) await open(list[0].id)
       else {
@@ -209,9 +275,12 @@ export default function NotebookDesk({
   }, [api, scope, scopeId, targetPaperId, targetPage, targetVersion, open])
   useEffect(() => {
     void action(async () => {
-      setAllBooks((await api('/knowledge-bases')).items)
-      if (scope === 'paper')
-        setConversation((await api(`/papers/${scopeId}/conversations`, 'POST')).id)
+      const [books, conversation] = await Promise.all([
+        api('/knowledge-bases'),
+        scope === 'paper' ? api(`/papers/${scopeId}/conversations`, 'POST') : null,
+      ])
+      setAllBooks(books.items)
+      if (conversation) setConversation(conversation.id)
     })
   }, [action, api, scope, scopeId])
   useEffect(() => {
@@ -267,10 +336,15 @@ export default function NotebookDesk({
     setNotice('处理中…')
     return job
   }
-  async function locate(ev: Row) {
+  const openRef = useRef(open)
+  openRef.current = open
+  const paperRef = useRef<Row | null>(paper)
+  paperRef.current = paper
+  const locate = useCallback(async (ev: Row) => {
     setReadingView('source')
-    await open(ev.paper_id || paper?.id, ev)
-  }
+    await openRef.current(ev.paper_id || paperRef.current?.id, ev)
+  }, [])
+  const onLocate = useCallback((ev: Row) => void action(() => locate(ev)), [action, locate])
   function references(evidence: Row = {}) {
     return evidence.sources?.map((ev: Row, i: number) => (
       <Button
@@ -287,41 +361,7 @@ export default function NotebookDesk({
     ))
   }
   function markdown(content: string, evidence: Row = {}) {
-    const refs = evidence.sources || []
-    const find = (id: string) =>
-      refs.find((r: Row, i: number) => String(r.id || `S${i + 1}`) === id || `S${i + 1}` === id)
-    const linked = content.replace(/\[(S?\d+)\]/g, (whole, value) => {
-      const id = value.startsWith('S') ? value : `S${value}`
-      return find(id) ? `[${value}](#citation-${id})` : whole
-    })
-    return (
-      <ReactMarkdown
-        math
-        gfm
-        components={{
-          a: ({ href, children }) => {
-            const ev = href?.startsWith('#citation-') ? find(href.slice(10)) : null
-            return ev ? (
-              <Button
-                className="inline-citation inline-flex"
-                title={ev.quote || ev.exact_quote}
-                onClick={() => void action(() => locate(ev))}
-                type="button"
-                variant="quiet"
-              >
-                {children}
-              </Button>
-            ) : (
-              <a href={href} target="_blank" rel="noreferrer" className="fastui-link break-words">
-                {children}
-              </a>
-            )
-          },
-        }}
-      >
-        {linked}
-      </ReactMarkdown>
-    )
+    return <CitedMarkdown content={content} evidence={evidence} onLocate={onLocate} />
   }
   async function saveAnswer(m: Row) {
     await api('/workspace-notes', 'POST', {

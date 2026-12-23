@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { mergeHighlightRects } from './highlightRects'
 import { pdfEngine } from './pdfEngine'
 import { compactPdfText } from './pdfText'
 type Row = Record<string, any>
-export default function PdfPage({
+function PdfPage({
   document,
   page,
   width,
@@ -39,6 +39,27 @@ export default function PdfPage({
   const [attempt, setAttempt] = useState(0)
   const [citationRects, setCitationRects] = useState<Row[]>([]),
     [citationMissing, setCitationMissing] = useState(false)
+  // Resizing a window changes `width` every frame. Re-rendering the canvas for
+  // each intermediate size is expensive, so wait until the width settles; the
+  // previous canvas stays visible instead of flashing placeholders. Zoom comes
+  // from discrete controls and is applied immediately.
+  const [settledWidth, setSettledWidth] = useState(width)
+  useEffect(() => {
+    if (settledWidth === width) return
+    const timer = window.setTimeout(() => setSettledWidth(width), 120)
+    return () => window.clearTimeout(timer)
+  }, [width, settledWidth])
+  const highlights = useMemo(
+    () =>
+      annotations.flatMap(a =>
+        mergeHighlightRects(a.rects).map((r, i) => ({
+          key: `${a.id}:${i}`,
+          r,
+          title: a.note || a.quote,
+        }))
+      ),
+    [annotations]
+  )
   useLayoutEffect(() => {
     onMeasure()
   }, [aspect, onMeasure])
@@ -72,7 +93,7 @@ export default function PdfPage({
     Promise.all([document.getPage(page), pdfEngine()])
       .then(async ([p, pdf]) => {
         if (dead || !canvas.current || !text.current) return
-        const scale = (width / p.getViewport({ scale: 1 }).width) * zoom
+        const scale = (settledWidth / p.getViewport({ scale: 1 }).width) * zoom
         const viewport = p.getViewport({ scale })
         setAspect(viewport.height / viewport.width)
         const ratio = window.devicePixelRatio || 1
@@ -107,10 +128,10 @@ export default function PdfPage({
       render?.cancel()
       layer?.cancel()
     }
-  }, [document, page, width, zoom, visible, attempt])
+  }, [document, page, settledWidth, zoom, visible, attempt])
   useEffect(() => {
-    setCitationRects([])
-    setCitationMissing(false)
+    setCitationRects(current => (current.length ? [] : current))
+    setCitationMissing(current => (current ? false : current))
     if (!ready || !citation?.quote || !text.current || !surface.current) return
     const walker = window.document.createTreeWalker(text.current, NodeFilter.SHOW_TEXT)
     const positions: {
@@ -249,24 +270,24 @@ export default function PdfPage({
         ))}
       </div>
       <div className="annotation-highlights pointer-events-none absolute inset-0 z-1 opacity-30 mix-blend-multiply">
-        {annotations
-          .filter(a => a.page === page)
-          .flatMap(a =>
-            mergeHighlightRects(a.rects).map((r, i) => (
-              <mark
-                className="absolute bg-[var(--fastui-warning)]"
-                key={`${a.id}:${i}`}
-                title={a.note || a.quote}
-                style={{
-                  left: `${r.x * 100}%`,
-                  top: `${r.y * 100}%`,
-                  width: `${r.width * 100}%`,
-                  height: `${r.height * 100}%`,
-                }}
-              />
-            ))
-          )}
+        {highlights.map(({ key, r, title }) => (
+          <mark
+            className="absolute bg-[var(--fastui-warning)]"
+            key={key}
+            title={title}
+            style={{
+              left: `${r.x * 100}%`,
+              top: `${r.y * 100}%`,
+              width: `${r.width * 100}%`,
+              height: `${r.height * 100}%`,
+            }}
+          />
+        ))}
       </div>
     </div>
   )
 }
+
+// Memoized: page turns, typing or polling in the surrounding workspace must not
+// re-render every page of the document.
+export default memo(PdfPage)

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 type Outline = { title: string; page: number; depth: number }
 type Match = { page: number; occurrence: number }
@@ -51,33 +51,42 @@ export function usePdfNavigation(document: any, setPage: (page: number) => void)
     const cache = index.current
     const timeout = window.setTimeout(() => {
       void (async () => {
-        const found: Match[] = []
-        for (let page = 1; page <= document.numPages; page++) {
-          if (dead) return
-          if (cache.pages[page] === undefined) {
+        // Extract uncached page text with a few workers in parallel so searching
+        // a long document does not wait for every page one by one.
+        const pages = cache.pages
+        let cursor = 1
+        const worker = async () => {
+          while (!dead && cursor <= document.numPages) {
+            const page = cursor++
+            if (pages[page] !== undefined) continue
             const content = await (await document.getPage(page)).getTextContent()
-            cache.pages[page] = content.items
+            pages[page] = content.items
               .map((item: any) => item.str || '')
               .join('')
               .replace(/\s/g, '')
               .toLowerCase()
           }
+        }
+        await Promise.all(
+          Array.from({ length: Math.min(4, document.numPages) }, () => worker())
+        )
+        if (dead) return
+        const found: Match[] = []
+        for (let page = 1; page <= document.numPages; page++) {
           let from = 0,
             occurrence = 0,
             offset: number
-          while ((offset = cache.pages[page].indexOf(needle, from)) >= 0) {
+          while ((offset = pages[page].indexOf(needle, from)) >= 0) {
             found.push({ page, occurrence: occurrence++ })
             from = offset + needle.length
           }
         }
-        if (!dead) {
-          setMatches(found)
-          if (found.length) {
-            setActive(0)
-            setPage(found[0].page)
-          }
-          setSearching(false)
+        setMatches(found)
+        if (found.length) {
+          setActive(0)
+          setPage(found[0].page)
         }
+        setSearching(false)
       })().catch(() => {
         if (!dead) {
           setSearching(false)
@@ -96,6 +105,10 @@ export function usePdfNavigation(document: any, setPage: (page: number) => void)
     setActive(next)
     setPage(matches[next].page)
   }
+  const hit = useMemo(
+    () => (active >= 0 ? { ...matches[active], quote: query, nonce: active } : null),
+    [active, matches, query]
+  )
   return {
     tool,
     setTool,
@@ -107,6 +120,6 @@ export function usePdfNavigation(document: any, setPage: (page: number) => void)
     outline,
     error,
     move,
-    hit: active >= 0 ? { ...matches[active], quote: query, nonce: active } : null,
+    hit,
   }
 }

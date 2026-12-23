@@ -12,10 +12,18 @@ import {
   SegmentedControl,
 } from '@fastrd/ui-react'
 import { API_BASE, assetUrl } from './urls'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import PdfPage from './PdfPage'
 import TranslationPane, { type TranslationAnchor, type TranslationSegment } from './TranslationPane'
-import { pdfEngine } from './pdfEngine'
+import { openPdfDocument } from './pdfEngine'
 import { usePdfNavigation } from './usePdfNavigation'
 import {
   ChevronLeft,
@@ -33,6 +41,7 @@ import {
   Languages,
 } from 'lucide-react'
 type Row = Record<string, any>
+const NO_ANNOTATIONS: Row[] = []
 type Props = {
   paper: Row
   version: string
@@ -91,7 +100,39 @@ export default function PdfReader({
   const [highlightMode, setHighlightMode] = useState(false)
   const [translation, setTranslation] = useState<TranslationAnchor | null>(null)
   const [sourcePassage, setSourcePassage] = useState<Row | null>(null)
-  const navigation = usePdfNavigation(document, setPage)
+  const pageRef = useRef(page)
+  pageRef.current = page
+  // Typing a multi-digit page number must not jump to every partial value.
+  const [pageInput, setPageInput] = useState(String(page))
+  const pageCommit = useRef(0)
+  useEffect(() => {
+    // A page change from scrolling also supersedes typed input.
+    window.clearTimeout(pageCommit.current)
+    setPageInput(String(page))
+  }, [page])
+  useEffect(() => () => window.clearTimeout(pageCommit.current), [])
+  // Explicit navigation (buttons, links, outline, search) applies immediately
+  // and cancels any pending typed page number.
+  const goToPage = useCallback(
+    (number: number) => {
+      window.clearTimeout(pageCommit.current)
+      const bounded = document
+        ? Math.max(1, Math.min(document.numPages, number))
+        : Math.max(1, number)
+      setPageInput(String(bounded))
+      if (bounded !== pageRef.current) setPage(bounded)
+    },
+    [document, setPage]
+  )
+  function typePage(value: string) {
+    setPageInput(value)
+    window.clearTimeout(pageCommit.current)
+    if (value.trim() === '') return
+    const number = Number(value)
+    if (!Number.isFinite(number)) return
+    pageCommit.current = window.setTimeout(() => goToPage(Math.trunc(number)), 180)
+  }
+  const navigation = usePdfNavigation(document, goToPage)
   const renderZoom = fitPage ? Math.min(1, (height - 32) / (width * aspect)) : zoom
   useEffect(() => {
     let dead = false
@@ -142,6 +183,18 @@ export default function PdfReader({
       setBusy(false)
     }
   }
+  useLayoutEffect(() => {
+    // Measure before the first paint so pages never render at the default
+    // width and then jump to the real size.
+    const node = host.current
+    if (!node) return
+    const style = getComputedStyle(node)
+    const rect = node.getBoundingClientRect()
+    const content =
+      rect.width - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0')
+    setWidth(Math.max(200, content - 32))
+    setHeight(rect.height)
+  }, [])
   useEffect(() => {
     const observer = new ResizeObserver(entries => {
       setWidth(Math.max(200, entries[0].contentRect.width - 32))
@@ -150,30 +203,37 @@ export default function PdfReader({
     if (host.current) observer.observe(host.current)
     return () => observer.disconnect()
   }, [])
+  const annotationsByPage = useMemo(() => {
+    const grouped = new Map<number, Row[]>()
+    for (const item of annotations) {
+      const list = grouped.get(item.page)
+      if (list) list.push(item)
+      else grouped.set(item.page, [item])
+    }
+    return grouped
+  }, [annotations])
   useEffect(() => {
-    let dead = false,
-      task: any
+    let dead = false
     setDocument(null)
     setLoadError('')
     setError('')
     setAnnotations([])
-    pdfEngine()
-      .then(pdf => {
-        if (dead) return
-        task = pdf.getDocument({
-          url: file,
-          disableStream: true,
-          disableAutoFetch: true,
-          rangeChunkSize: 65536,
-          cMapUrl: assetUrl('/vendor/pdfjs/cmaps/'),
-          cMapPacked: true,
-          standardFontDataUrl: assetUrl('/vendor/pdfjs/standard_fonts/'),
-        })
-        return task.promise.then((doc: any) => {
-          if (!dead) setDocument(doc)
-        })
+    openPdfDocument(
+      file,
+      {
+        disableStream: true,
+        disableAutoFetch: true,
+        rangeChunkSize: 65536,
+        cMapUrl: assetUrl('/vendor/pdfjs/cmaps/'),
+        cMapPacked: true,
+        standardFontDataUrl: assetUrl('/vendor/pdfjs/standard_fonts/'),
+      },
+      loadAttempt > 0
+    )
+      .then((doc: any) => {
+        if (!dead) setDocument(doc)
       })
-      .catch(e => {
+      .catch((e: Error) => {
         if (!dead) setLoadError(`PDF 加载失败：${e.message}`)
       })
     api(`${base}?version=${encodeURIComponent(version)}`)
@@ -185,7 +245,6 @@ export default function PdfReader({
       })
     return () => {
       dead = true
-      void task?.destroy()
     }
   }, [api, base, file, version, loadAttempt])
   useEffect(() => {
@@ -247,7 +306,7 @@ export default function PdfReader({
   function showSource(segment?: TranslationSegment) {
     setTranslation(null)
     if (segment) {
-      setPage(segment.page)
+      goToPage(segment.page)
       setSourcePassage({
         page: segment.page,
         quote: segment.source,
@@ -300,25 +359,45 @@ export default function PdfReader({
   useLayoutEffect(() => {
     restoreAnchor()
   }, [width, renderZoom, restoreAnchor])
-  function trackPage() {
-    if (!host.current || pendingJump.current !== null) return
-    const top =
-      host.current.getBoundingClientRect().top + Math.min(160, host.current.clientHeight / 3)
-    const sheets = Array.from(host.current.querySelectorAll<HTMLElement>('[data-page]'))
-    const current = sheets.find(el => el.getBoundingClientRect().bottom > top)
-    const number = Number(current?.dataset.page)
-    if (current && number)
-      viewportAnchor.current = {
-        page: number,
-        fraction: (host.current.scrollTop - current.offsetTop) / current.offsetHeight,
+  const scrollFrame = useRef(0)
+  useEffect(() => () => window.cancelAnimationFrame(scrollFrame.current), [])
+  const trackPage = useCallback(() => {
+    if (scrollFrame.current) return
+    // Scroll events fire far faster than the viewport updates; measure once per
+    // animation frame and locate the current sheet by binary search instead of
+    // reading the geometry of every page on each event.
+    scrollFrame.current = window.requestAnimationFrame(() => {
+      scrollFrame.current = 0
+      const container = host.current
+      if (!container || pendingJump.current !== null) return
+      const sheets = container.querySelectorAll<HTMLElement>('[data-page]')
+      if (!sheets.length) return
+      const line = container.scrollTop + Math.min(160, container.clientHeight / 3)
+      let lo = 0,
+        hi = sheets.length - 1
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1
+        const sheet = sheets[mid]
+        if (sheet.offsetTop + sheet.offsetHeight > line) hi = mid
+        else lo = mid + 1
       }
-    if (number && number !== page) {
-      reportedPage.current = number
-      setForcedPage(number)
-      setPage(number)
-    }
-  }
-  function capture(picked: Row) {
+      const current = sheets[lo]
+      const number = Number(current.dataset.page)
+      if (number)
+        viewportAnchor.current = {
+          page: number,
+          fraction: (container.scrollTop - current.offsetTop) / current.offsetHeight,
+        }
+      if (number && number !== pageRef.current) {
+        reportedPage.current = number
+        setForcedPage(number)
+        setPage(number)
+      }
+    })
+  }, [setPage])
+  const captureRef = useRef<(picked: Row) => void>(() => {})
+  const capture = useCallback((picked: Row) => captureRef.current(picked), [])
+  function captureImpl(picked: Row) {
     if (highlightMode) {
       if (!busy)
         void perform(async () => {
@@ -345,7 +424,7 @@ export default function PdfReader({
       }
       reportedPage.current = picked.page
       setForcedPage(picked.page)
-      setPage(picked.page)
+      goToPage(picked.page)
       setNote(draftNote)
     }
     setSelection(picked)
@@ -353,6 +432,7 @@ export default function PdfReader({
     onNotesOpen(true)
     localStorage.setItem(key, JSON.stringify({ note: draftNote, selection: picked }))
   }
+  captureRef.current = captureImpl
   return (
     <div
       onKeyDown={e => {
@@ -391,7 +471,7 @@ export default function PdfReader({
             aria-label="上一页"
             title="上一页"
             disabled={page <= 1}
-            onClick={() => setPage(page - 1)}
+            onClick={() => goToPage(page - 1)}
           >
             <ChevronLeft size={16} />
           </Button>
@@ -401,10 +481,13 @@ export default function PdfReader({
             type="number"
             min={1}
             max={document?.numPages || 1}
-            value={page}
-            onChange={e =>
-              setPage(Math.max(1, Math.min(document?.numPages || 1, Number(e.target.value) || 1)))
-            }
+            value={pageInput}
+            onChange={e => typePage(e.target.value)}
+            onKeyDown={e => {
+              if (e.key !== 'Enter') return
+              const number = Number(pageInput)
+              if (Number.isFinite(number)) goToPage(Math.trunc(number) || 1)
+            }}
           />
           <span className="pdf-page-count">/ {document?.numPages || '…'}</span>
           <Button
@@ -412,7 +495,7 @@ export default function PdfReader({
             aria-label="下一页"
             title="下一页"
             disabled={!document || page >= document.numPages}
-            onClick={() => setPage(page + 1)}
+            onClick={() => goToPage(page + 1)}
           >
             <ChevronRight size={16} />
           </Button>
@@ -545,7 +628,7 @@ export default function PdfReader({
                   variant="quiet"
                   style={{ paddingLeft: 12 + item.depth * 12 }}
                   onClick={() => {
-                    setPage(item.page)
+                    goToPage(item.page)
                     navigation.setTool(null)
                   }}
                 >
@@ -622,7 +705,7 @@ export default function PdfReader({
                 width={width}
                 zoom={renderZoom}
                 host={host}
-                annotations={annotations}
+                annotations={annotationsByPage.get(index + 1) || NO_ANNOTATIONS}
                 citation={
                   navigation.tool === 'find' && navigation.hit?.page === index + 1
                     ? navigation.hit
@@ -649,7 +732,7 @@ export default function PdfReader({
             anchor={translation}
             page={page}
             pageCount={document.numPages}
-            setPage={setPage}
+            setPage={goToPage}
             onSource={showSource}
           />
         )}
@@ -770,7 +853,7 @@ export default function PdfReader({
                           >
                             <Button
                               className="page-link"
-                              onClick={() => setPage(a.page)}
+                              onClick={() => goToPage(a.page)}
                               type="button"
                               variant="quiet"
                             >
